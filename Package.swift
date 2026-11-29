@@ -139,32 +139,10 @@ if checkObjcAvailability() {
 }
 #endif
 
-#if os(Windows) || os(Linux)
-let llamaCppTarget: Target = .systemLibrary(name: "llama.cpp")
-#else
-// b4846 is intentionally pinned instead of b9637-azookey.1.
-// On iOS devices, Direct input was fast at 0e67a1f (b4846), regressed at the
-// immediately following db4632f (b9637), and recovered after restoring b4846.
-// b9637's Apple Silicon CPU speedup depends on runtime weight repacking: on an
-// M2 Pro it reduced steady-state latency from about 10.8 to 7.2 ms/request, but
-// allocated a 63.77 MiB anonymous CPU_REPACK buffer in addition to the GGUF mmap.
-// Disabling repacking removed that speedup (about 10.6 ms/request), while the
-// iOS regression remained. The macOS product uses the GPU path, where b4846 did
-// not regress; b9637 also hit a Metal residency-set assertion during shutdown.
-// Reconsider this pin only after both the iOS small-batch regression and the
-// repack memory/lifecycle costs have been addressed and measured on device.
-let llamaCppTarget: Target = .binaryTarget(
-    name: "llama.cpp",
-    url: "https://github.com/azooKey/llama.cpp/releases/download/b4846/signed-llama.xcframework.zip",
-    checksum: "db3b13169df8870375f212e6ac21194225f1c85f7911d595ab64c8c790068e0a"
-)
-#endif
-targets.append(llamaCppTarget)
 let zenzTraits: Set<String> = ["Zenzai", "ZenzaiCPU"]
-var linkedLlamaPlatforms: [Platform]?
 var neuralDependencies: [Target.Dependency] = ["CZenzBackend"]
 #if os(macOS)
-let frameworkPlatforms: [Platform] = [.macOS, .iOS]
+let frameworkPlatforms: [Platform] = [.macOS, .iOS, .tvOS, .visionOS]
 if ProcessInfo.processInfo.environment["AZK_LOCAL_ZENZ_FRAMEWORK"] == "1" {
     targets.append(.binaryTarget(
         name: "ZenzBackend",
@@ -173,22 +151,24 @@ if ProcessInfo.processInfo.environment["AZK_LOCAL_ZENZ_FRAMEWORK"] == "1" {
 } else {
     targets.append(.binaryTarget(
         name: "ZenzBackend",
-        url: "https://github.com/azooKey/AzooKeyKanaKanjiConverter/releases/download/zenz-backend-v3/ZenzBackend.xcframework.zip",
-        checksum: "a8bf49c3ec80e552d6acb254ea7dddf668137152253b8987c535e9c57f3c64ce"
+        url: "https://github.com/azooKey/AzooKeyKanaKanjiConverter/releases/download/zenz-backend-v4/ZenzBackend.xcframework.zip",
+        checksum: "cb0b60fa6dd2ea8f8284dee3ece874a518691fe4adcb18af94f488e891a1d26a"
     ))
 }
 swiftSettings.append(.define("AZKZenzFramework", .when(platforms: frameworkPlatforms)))
 neuralDependencies.append(.target(name: "ZenzBackend", condition: .when(platforms: frameworkPlatforms, traits: zenzTraits)))
-linkedLlamaPlatforms = [.macCatalyst, .tvOS, .visionOS]
 #endif
+#if os(Linux) || os(Windows)
+targets.append(.systemLibrary(name: "llama.cpp"))
 targets.append(.target(
     name: "CZenzBackend",
-    dependencies: [.target(name: "llama.cpp", condition: linkedLlamaPlatforms.map {
-        .when(platforms: $0, traits: zenzTraits)
-    } ?? .when(traits: zenzTraits))],
-    cSettings: [.define("AZK_ZENZ_BACKEND_ENABLED", .when(platforms: linkedLlamaPlatforms, traits: zenzTraits))],
+    dependencies: [.target(name: "llama.cpp", condition: .when(traits: zenzTraits))],
+    cSettings: [.define("AZK_ZENZ_BACKEND_ENABLED", .when(traits: zenzTraits))],
     linkerSettings: [.linkedLibrary("llama", .when(platforms: [.linux, .windows], traits: zenzTraits))]
 ))
+#else
+targets.append(.target(name: "CZenzBackend"))
+#endif
 targets.append(
     .target(
         name: "KanaKanjiConverterModule",
