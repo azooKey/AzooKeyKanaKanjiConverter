@@ -10,7 +10,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 revision=10131b23ee0dbd9d03dfc618cec9fe3402919277
-source="$out/llama-$revision"
+fix="$here/metal-language-version.patch"
+patch_hash=$(shasum -a 256 < "$fix" | cut -c1-64)
+source="$out/llama-$revision-${patch_hash:0:12}"
 if [[ ! -f "$source/include/llama.h" ]]; then
     archive=$(mktemp "${TMPDIR:-/tmp}/azk-llama.XXXXXXXX")
     trap 'rm -f "$archive"' EXIT
@@ -20,7 +22,6 @@ if [[ ! -f "$source/include/llama.h" ]]; then
 fi
 
 # Keep BF16 kernels available to both Xcode and SwiftPM-built host programs.
-fix="$here/metal-language-version.patch"
 if ! patch -s -d "$source" -p1 --dry-run --reverse --force < "$fix"; then
     patch -d "$source" -p1 --forward --batch < "$fix"
 fi
@@ -40,6 +41,12 @@ build_slice macos-x86_64 Darwin macosx 13.0 x86_64
 build_slice ios-arm64 iOS iphoneos 17.0 arm64
 build_slice ios-sim-arm64 iOS iphonesimulator 17.0 arm64
 build_slice ios-sim-x86_64 iOS iphonesimulator 17.0 x86_64
+build_slice tvos-arm64 tvOS appletvos 16.4 arm64
+build_slice tvos-sim-arm64 tvOS appletvsimulator 16.4 arm64
+build_slice tvos-sim-x86_64 tvOS appletvsimulator 16.4 x86_64
+build_slice xros-arm64 visionOS xros 1.0 arm64
+build_slice xros-sim-arm64 visionOS xrsimulator 1.0 arm64
+build_slice xros-sim-x86_64 visionOS xrsimulator 1.0 x86_64
 
 stage=$(mktemp -d "${TMPDIR:-/tmp}/azk-framework.XXXXXXXX")
 trap 'rm -rf "$stage"; if [[ -n "${archive:-}" ]]; then rm -f "$archive"; fi' EXIT
@@ -71,11 +78,19 @@ stage_framework() {
 stage_framework macos macos-arm64 macos-x86_64
 stage_framework ios ios-arm64
 stage_framework ios-simulator ios-sim-arm64 ios-sim-x86_64
+stage_framework tvos tvos-arm64
+stage_framework tvos-simulator tvos-sim-arm64 tvos-sim-x86_64
+stage_framework xros xros-arm64
+stage_framework xros-simulator xros-sim-arm64 xros-sim-x86_64
 
 xcodebuild -create-xcframework \
     -framework "$stage/macos/$name.framework" \
     -framework "$stage/ios/$name.framework" \
     -framework "$stage/ios-simulator/$name.framework" \
+    -framework "$stage/tvos/$name.framework" \
+    -framework "$stage/tvos-simulator/$name.framework" \
+    -framework "$stage/xros/$name.framework" \
+    -framework "$stage/xros-simulator/$name.framework" \
     -output "$stage/$name.xcframework"
 codesign --force --sign "${AZK_SIGN_IDENTITY:--}" "$stage/$name.xcframework"
 rm -rf "$out/$name.xcframework"

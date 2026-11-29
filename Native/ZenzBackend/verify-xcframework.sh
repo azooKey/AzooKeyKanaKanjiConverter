@@ -27,3 +27,7 @@ verify_slice() {
 verify_slice macos-arm64_x86_64 arm64 x86_64
 verify_slice ios-arm64 arm64
 verify_slice ios-arm64_x86_64-simulator arm64 x86_64
+verify_slice tvos-arm64 arm64
+verify_slice tvos-arm64_x86_64-simulator arm64 x86_64
+verify_slice xros-arm64 arm64
+verify_slice xros-arm64_x86_64-simulator arm64 x86_64
