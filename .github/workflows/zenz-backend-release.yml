@@ -1,0 +1,93 @@
+name: Release ZenzBackend
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "ZenzBackendのリリース番号（例: 1）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zenz-backend-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check release version
+        id: version
+        env:
+          BACKEND_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$BACKEND_VERSION" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Specify a positive integer for the backend version." >&2
+            exit 1
+          fi
+          tag="zenz-backend-v${BACKEND_VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Specify a new version." >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Build and sign the XCFramework
+        id: build
+        env:
+          ZENZ_SIGNING_P12_BASE64: ${{ secrets.ZENZ_SIGNING_P12_BASE64 }}
+          ZENZ_SIGNING_P12_PASSWORD: ${{ secrets.ZENZ_SIGNING_P12_PASSWORD }}
+        run: |
+          if [[ -z "$ZENZ_SIGNING_P12_BASE64" ]]; then
+            echo "Configure ZENZ_SIGNING_P12_BASE64 and ZENZ_SIGNING_P12_PASSWORD before publishing." >&2
+            exit 1
+          fi
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/zenz-signing.XXXXXXXX")
+          keychain="$signing_dir/zenz-signing.keychain-db"
+          cleanup() {
+            security delete-keychain "$keychain" 2>/dev/null || true
+            rm -rf "$signing_dir"
+          }
+          trap cleanup EXIT
+          keychain_password=$(openssl rand -hex 32)
+          printf '%s' "$ZENZ_SIGNING_P12_BASE64" | base64 -D > "$signing_dir/identity.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$signing_dir/identity.p12" -P "$ZENZ_SIGNING_P12_PASSWORD" -T /usr/bin/codesign -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            awk '/"Apple (Development|Distribution):/{print $2; exit}')
+          if [[ -z "$identity" ]]; then
+            echo "The release certificate must include a valid Apple code signing identity." >&2
+            exit 1
+          fi
+          out="$RUNNER_TEMP/zenz-backend"
+          AZK_SIGN_IDENTITY="$identity" Native/ZenzBackend/build-xcframework.sh "$out"
+          archive="$out/ZenzBackend.xcframework.zip"
+          Native/ZenzBackend/verify-xcframework.sh "$archive"
+          checksum=$(swift package compute-checksum "$archive")
+          printf 'archive=%s\nchecksum=%s\n' "$archive" "$checksum" >> "$GITHUB_OUTPUT"
+      - name: Publish and verify the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_TAG: ${{ steps.version.outputs.tag }}
+          BACKEND_ARCHIVE: ${{ steps.build.outputs.archive }}
+          BACKEND_CHECKSUM: ${{ steps.build.outputs.checksum }}
+        run: |
+          gh release create "$BACKEND_TAG" "$BACKEND_ARCHIVE" \
+            --target "$GITHUB_SHA" --latest=false --title "$BACKEND_TAG" \
+            --notes "AZKKC internal XCFramework, built from $GITHUB_SHA. ZIP SHA-256: $BACKEND_CHECKSUM"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$BACKEND_TAG/ZenzBackend.xcframework.zip"
+          downloaded="$RUNNER_TEMP/downloaded-ZenzBackend.xcframework.zip"
+          curl -fLsS --retry 5 --retry-all-errors "$url" -o "$downloaded"
+          test "$(swift package compute-checksum "$downloaded")" = "$BACKEND_CHECKSUM"
+          printf '### ZenzBackend\n\n- URL: %s\n- SHA-256: `%s`\n' "$url" "$BACKEND_CHECKSUM" >> "$GITHUB_STEP_SUMMARY"
