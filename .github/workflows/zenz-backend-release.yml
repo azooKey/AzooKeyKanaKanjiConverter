@@ -72,8 +72,8 @@ jobs:
           fi
           out="$RUNNER_TEMP/zenz-backend"
           AZK_SIGN_IDENTITY="$identity" Native/ZenzBackend/build-xcframework.sh "$out"
-          Native/ZenzBackend/verify-xcframework.sh "$out/ZenzBackend.xcframework"
           archive="$out/ZenzBackend.xcframework.zip"
+          Native/ZenzBackend/verify-xcframework.sh "$archive"
           checksum=$(swift package compute-checksum "$archive")
           printf 'archive=%s\nchecksum=%s\n' "$archive" "$checksum" >> "$GITHUB_OUTPUT"
       - name: Publish and verify the release
