@@ -1,6 +1,3 @@
-#if Zenzai || ZenzaiCPU
-import llama
-#endif
 
 import Algorithms
 import EfficientNGram
@@ -202,7 +199,7 @@ struct ZenzCandidateEvaluator {
             memoizationCache: memoizationCache
         )
         let candidateTokens = context.encode(candidateTextForEvaluation, addBOS: false, addEOS: false)
-        let addressedTokens: [llama_token]
+        let addressedTokens: [NeuralToken]
         if reusesAddressedPrefix {
             var prefix = ""
             for character in candidate.text {
@@ -259,7 +256,7 @@ struct ZenzCandidateEvaluator {
                 lhs.probabilityRatioToMaxProb < rhs.probabilityRatioToMaxProb
             }
 
-            var token: llama_token
+            var token: NeuralToken
             var constraint: [UInt8]
             var probabilityRatioToMaxProb: Float
         }
@@ -268,7 +265,7 @@ struct ZenzCandidateEvaluator {
             static func < (lhs: TokenAndLogit, rhs: TokenAndLogit) -> Bool {
                 lhs.logit < rhs.logit
             }
-            var token: llama_token
+            var token: NeuralToken
             var logit: Float
         }
 
@@ -305,7 +302,7 @@ struct ZenzCandidateEvaluator {
                                 + mode.alpha * (lpp - lpb)
                             tokenHeap.insertIfPossible(
                                 TokenAndLogit(
-                                    token: llama_token(vocabIndex),
+                                    token: NeuralToken(vocabIndex),
                                     logit: personalizedLogit
                                 )
                             )
@@ -325,7 +322,7 @@ struct ZenzCandidateEvaluator {
                                 + mode.alpha * (personalProb[vocabIndex] - baseProb[vocabIndex])
                             if personalizedLogit > maximum.logit {
                                 maximum = TokenAndLogit(
-                                    token: llama_token(vocabIndex),
+                                    token: NeuralToken(vocabIndex),
                                     logit: personalizedLogit
                                 )
                             }
@@ -336,7 +333,7 @@ struct ZenzCandidateEvaluator {
                     for index in startIndex ..< endIndex {
                         tokenHeap.insertIfPossible(
                             TokenAndLogit(
-                                token: llama_token(index - startIndex),
+                                token: NeuralToken(index - startIndex),
                                 logit: logits[index]
                             )
                         )
@@ -357,7 +354,7 @@ struct ZenzCandidateEvaluator {
                         }
                     }
                     maxItem = TokenAndLogit(
-                        token: llama_token(maximumToken),
+                        token: NeuralToken(maximumToken),
                         logit: maximumLogit
                     )
                 }

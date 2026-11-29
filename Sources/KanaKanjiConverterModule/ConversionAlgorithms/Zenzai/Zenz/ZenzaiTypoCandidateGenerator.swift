@@ -1,6 +1,3 @@
-#if Zenzai || ZenzaiCPU
-import llama
-#endif
 
 import Algorithms
 import EfficientNGram

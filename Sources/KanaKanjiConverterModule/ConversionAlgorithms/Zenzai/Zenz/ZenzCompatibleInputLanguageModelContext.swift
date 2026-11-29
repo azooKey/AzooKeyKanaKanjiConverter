@@ -1,6 +1,3 @@
-#if Zenzai || ZenzaiCPU
-import llama
-#endif
 
 import EfficientNGram
 import Foundation
@@ -94,7 +91,7 @@ extension ZenzContext: ZenzCompatibleInputLanguageModelContext {
     }
 
     func tokenToSingleCharacter(tokenID: Int) -> Character? {
-        let piece = self.tokenToPiece(token: llama_token(tokenID))
+        let piece = self.tokenToPiece(token: NeuralToken(tokenID))
         let data = Data(piece.map { UInt8(bitPattern: $0) })
         guard let text = String(data: data, encoding: .utf8), text.count == 1 else {
             return nil
@@ -103,7 +100,7 @@ extension ZenzContext: ZenzCompatibleInputLanguageModelContext {
     }
 
     func nextLogProbs(promptTokenIDs: [Int], emittedTokenIDs: [Int]) -> [Float]? {
-        let fullTokenIDs = (promptTokenIDs + emittedTokenIDs).map { llama_token($0) }
+        let fullTokenIDs = (promptTokenIDs + emittedTokenIDs).map { NeuralToken($0) }
         guard !fullTokenIDs.isEmpty else {
             return nil
         }

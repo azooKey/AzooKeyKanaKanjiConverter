@@ -1,6 +1,3 @@
-#if Zenzai || ZenzaiCPU
-import llama
-#endif
 
 import Foundation
 import SwiftUtils
@@ -18,10 +15,10 @@ struct ZenzPureGreedyDecoder {
             }
             let startIndex = (promptTokens.count - 1 - startOffset) * vocabSize
             let endIndex = (promptTokens.count - startOffset) * vocabSize
-            var maxToken: llama_token = context.eosToken
+            var maxToken: NeuralToken = context.eosToken
             var maxValue: Float = -Float.infinity
             for index in startIndex..<endIndex {
-                let token = llama_token(index - startIndex)
+                let token = NeuralToken(index - startIndex)
                 if maxValue < logits[index] {
                     maxToken = token
                     maxValue = logits[index]

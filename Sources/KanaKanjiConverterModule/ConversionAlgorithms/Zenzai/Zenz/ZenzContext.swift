@@ -1,7 +1,3 @@
-#if Zenzai || ZenzaiCPU
-// Zenzai/ZenzaiCPU が有効でない場合、llama-mock.swift の実装が利用される
-import llama
-#endif
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -13,37 +9,21 @@ import SwiftUtils
 enum ZenzError: LocalizedError {
     case couldNotLoadModel(path: String)
     case couldNotLoadContext
-    case couldNotLoadVocab
 
     var errorDescription: String? {
         switch self {
         case .couldNotLoadContext: return "failed to load context"
         case .couldNotLoadModel(path: let path): return "could not load model weight at \(path)"
-        case .couldNotLoadVocab: return "failed to load vocab"
         }
     }
 }
 
-/// llama.cpp のバックエンドはプロセス単位で一度だけ初期化する。
-///
-/// `llama_backend_free()` は現在 MPI 用の後始末にしか使われないため、モデルや
-/// コンテキストより先に解放される可能性があるプロセス終了時の明示解放は行わない。
-private enum ZenzBackend {
-    private static let initialized: Void = {
-        llama_backend_init()
-    }()
-
-    static func initializeIfNeeded() {
-        _ = self.initialized
-    }
-}
-
 private final class ZenzTokenArrayBox {
-    init(_ tokens: [llama_token]) {
+    init(_ tokens: [NeuralToken]) {
         self.tokens = tokens
     }
 
-    let tokens: [llama_token]
+    let tokens: [NeuralToken]
 }
 
 struct ZenzResolvedConversionCacheKey: Equatable, Hashable {
@@ -248,11 +228,11 @@ final class ZenzaiMemoizationCache: @unchecked Sendable {
         self.draftConversionCache.insert(value, for: key)
     }
 
-    func cachedEvaluationPromptTokens(for prompt: String) -> [llama_token]? {
+    func cachedEvaluationPromptTokens(for prompt: String) -> [NeuralToken]? {
         self.evaluationPromptTokenCache.object(forKey: prompt as NSString)?.tokens
     }
 
-    func cacheEvaluationPromptTokens(_ tokens: [llama_token], for prompt: String) {
+    func cacheEvaluationPromptTokens(_ tokens: [NeuralToken], for prompt: String) {
         self.evaluationPromptTokenCache.setObject(
             ZenzTokenArrayBox(tokens),
             forKey: prompt as NSString
@@ -263,53 +243,6 @@ final class ZenzaiMemoizationCache: @unchecked Sendable {
     private let resolvedConversionCache: ZenzResolvedConversionCache
     private let draftConversionCache: ZenzDraftConversionCache
     private let evaluationPromptTokenCache = NSCache<NSString, ZenzTokenArrayBox>()
-}
-
-/// 読み取り専用のGGUFモデルを複数の推論コンテキスト間で共有する。
-///
-/// KV cacheなどの可変状態は`ZenzContext`側に残し、モデルの重みとvocabularyだけを
-/// 共有することで、同じモデルを利用するConverterごとの再ロードを避ける。
-private final class SharedZenzModel {
-    init(path: String) throws {
-        ZenzBackend.initializeIfNeeded()
-        var modelParams = llama_model_default_params()
-        modelParams.use_mmap = true
-        #if ZenzaiCPU
-        modelParams.n_gpu_layers = 0
-        modelParams.split_mode = LLAMA_SPLIT_MODE_NONE
-        guard let cpuDevice = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) else {
-            debug("Could not find CPU backend")
-            throw ZenzError.couldNotLoadModel(path: path)
-        }
-        // NULL終端のCPU-onlyデバイスリストを渡す。`n_gpu_layers = 0`だけでは
-        // llama.cppがMetalデバイスも列挙し、context生成時に初期化してしまう。
-        var devices = [cpuDevice, nil]
-        let loadedModel = devices.withUnsafeMutableBufferPointer { buffer in
-            modelParams.devices = buffer.baseAddress
-            return llama_model_load_from_file(path, modelParams)
-        }
-        #else
-        let loadedModel = llama_model_load_from_file(path, modelParams)
-        #endif
-        guard let model = loadedModel else {
-            debug("Could not load model at \(path)")
-            throw ZenzError.couldNotLoadModel(path: path)
-        }
-        guard let vocab = llama_model_get_vocab(model) else {
-            llama_model_free(model)
-            debug("Could not load vocab!")
-            throw ZenzError.couldNotLoadVocab
-        }
-        self.model = model
-        self.vocab = vocab
-    }
-
-    deinit {
-        llama_model_free(self.model)
-    }
-
-    let model: OpaquePointer
-    let vocab: OpaquePointer
 }
 
 /// 同時に強参照するモデルを1個に制限する、プロセス共通のモデルキャッシュ。
@@ -323,58 +256,33 @@ private final class SharedZenzModelCache: @unchecked Sendable {
         self.cache.countLimit = 1
     }
 
-    func model(path: String) throws -> SharedZenzModel {
+    func model(path: String) throws -> NeuralRuntimeModel {
         try self.lock.withLock {
             let key = path as NSString
             if let cached = self.cache.object(forKey: key) {
                 return cached
             }
-            let model = try SharedZenzModel(path: path)
+            let model = try NeuralRuntimeModel(path: path)
             self.cache.setObject(model, forKey: key)
             return model
         }
     }
 
-    private let cache = NSCache<NSString, SharedZenzModel>()
+    private let cache = NSCache<NSString, NeuralRuntimeModel>()
     private let lock = NSLock()
 }
 
 final class ZenzContext {
-    private let sharedModel: SharedZenzModel
-    private var context: OpaquePointer
-    private var batch: llama_batch
-    private var prevInputBySeq: [llama_seq_id: [llama_token]] = [:]
+    private let sharedModel: NeuralRuntimeModel
+    private var context: NeuralRuntimeContext
+    private var prevInputBySeq: [Int32: [NeuralToken]] = [:]
 
-    private let n_len: Int32 = 512
-    private let evalSeqId: llama_seq_id = 0
-    private let inputPredictionSeqId: llama_seq_id = 1
+    private let evalSeqId: Int32 = 0
+    private let inputPredictionSeqId: Int32 = 1
 
-    private init(sharedModel: SharedZenzModel, context: OpaquePointer) {
+    private init(sharedModel: NeuralRuntimeModel, context: NeuralRuntimeContext) {
         self.sharedModel = sharedModel
         self.context = context
-        self.batch = llama_batch_init(512, 0, 1)
-    }
-
-    deinit {
-        llama_batch_free(self.batch)
-        llama_free(context)
-    }
-
-    private static var ctx_params: llama_context_params {
-        let n_threads = self.inferenceThreadCount
-        debug("Using \(n_threads) threads")
-        var ctx_params = llama_context_default_params()
-        ctx_params.n_ctx = 512
-        ctx_params.flash_attn = true
-        ctx_params.n_threads       = Int32(n_threads)
-        ctx_params.n_threads_batch = Int32(n_threads)
-        ctx_params.n_batch = 512
-        #if Zenzai || ZenzaiCPU
-        ctx_params.n_ubatch = 64
-        #endif
-        // 推論時間は呼び出し側で計測する。llama.cpp内部の統計更新は不要。
-        ctx_params.no_perf = true
-        return ctx_params
     }
 
     /// 対話的な推論に使うCPUスレッド数を実行環境のトポロジーから決定する。
@@ -431,41 +339,21 @@ final class ZenzContext {
 
     static func createContext(path: String) throws -> ZenzContext {
         let sharedModel = try SharedZenzModelCache.shared.model(path: path)
-        var params = ctx_params
-        #if ZenzaiCPU
-        // CPU 専用: KV / KQV 等の GPU オフロードを完全に無効化
-        params.offload_kqv = false
-        #endif
-        let context = llama_init_from_model(sharedModel.model, params)
-        guard let context else {
-            debug("Could not load context!")
-            throw ZenzError.couldNotLoadContext
-        }
-
+        let context = try sharedModel.makeContext(threads: Int32(Self.inferenceThreadCount))
         return ZenzContext(sharedModel: sharedModel, context: context)
     }
 
     func resetContext() throws {
-        llama_free(self.context)
-        var params = Self.ctx_params
-        #if ZenzaiCPU
-        params.offload_kqv = false
-        #endif
-        let context = llama_init_from_model(self.sharedModel.model, params)
-        guard let context else {
-            debug("Could not load context!")
-            throw ZenzError.couldNotLoadContext
-        }
-        self.context = context
+        self.context = try self.sharedModel.makeContext(threads: Int32(Self.inferenceThreadCount))
         self.prevInputBySeq = [:]
     }
 
-    private func getLogits(tokens: [llama_token], logits_start_index: Int = 0, seqId: llama_seq_id = 0) -> UnsafeMutablePointer<Float>? {
+    private func getLogits(tokens: [NeuralToken], logits_start_index: Int = 0, seqId: Int32 = 0) -> UnsafeMutablePointer<Float>? {
         let currentPrevInput = self.prevInputBySeq[seqId] ?? []
         var effectivePrevInput = currentPrevInput
 
         // Try to copy KV cache from the other sequence if it gives a longer prefix match.
-        let otherSeqId: llama_seq_id? = if seqId == evalSeqId {
+        let otherSeqId: Int32? = if seqId == evalSeqId {
             inputPredictionSeqId
         } else if seqId == inputPredictionSeqId {
             evalSeqId
@@ -478,8 +366,8 @@ final class ZenzContext {
             if otherPrefix > currentPrefix {
                 let copiedPrefixCount = min(otherPrefix, logits_start_index)
                 if copiedPrefixCount > 0 {
-                    llama_kv_cache_seq_rm(context, seqId, 0, -1)
-                    llama_kv_cache_seq_cp(context, otherSeqId, seqId, 0, llama_pos(copiedPrefixCount))
+                    self.context.removeSequence(seqId, from: 0)
+                    self.context.copySequence(from: otherSeqId, to: seqId, end: Int32(copiedPrefixCount))
                     effectivePrevInput = otherPrevInput
                 }
             }
@@ -488,32 +376,23 @@ final class ZenzContext {
         // Manage KV cache: remove entries that differ from previous input
         let prefixCacheCount: Int
         do {
-            let pos_max = llama_kv_cache_seq_pos_max(self.context, seqId)
+            let pos_max = self.context.sequencePosition(seqId)
             debug("pos max:", pos_max, "prevInput count:", effectivePrevInput.count, "tokens count:", tokens.count)
             let commonTokens = effectivePrevInput.commonPrefix(with: tokens)
             // Remove KV cache from position commonTokens.count onwards to recompute divergent part
-            // removed range: [llama_pos(commonTokens.count), inf)
+            // removed range: [Int32(commonTokens.count), inf)
             prefixCacheCount = min(commonTokens.count, logits_start_index)
-            llama_kv_cache_seq_rm(context, seqId, llama_pos(prefixCacheCount), -1)
-            debug("new pos max:", llama_kv_cache_seq_pos_max(self.context, seqId), "commonTokens:", commonTokens.count)
+            self.context.removeSequence(seqId, from: Int32(prefixCacheCount))
+            debug("new pos max:", self.context.sequencePosition(seqId), "commonTokens:", commonTokens.count)
         }
-        self.batch.n_tokens = 0
-        let n_ctx = llama_n_ctx(context)
-        let n_kv_req = tokens.count + (Int(n_len) - tokens.count)
-        if n_kv_req > n_ctx {
-            debug("error: n_kv_req > n_ctx, the required KV cache size is not big enough")
-        }
-        for i in tokens.indices.dropFirst(prefixCacheCount) {
-            llama_batch_add(&self.batch, tokens[i], Int32(i), [seqId], logits: logits_start_index <= i)
-        }
-        // 評価
-        if llama_decode(context, self.batch) != 0 {
-            debug("llama_decode() failed")
+        if !self.context.decode(tokens.dropFirst(prefixCacheCount), position: prefixCacheCount,
+                                sequence: seqId, logitsStart: logits_start_index - prefixCacheCount) {
+            debug("Neural backend decode failed")
             return nil
         }
         // update cached input for next call (for KV cache management)
         self.prevInputBySeq[seqId] = tokens
-        return llama_get_logits(context)
+        return self.context.logits
     }
 
     func normalizeForModel(_ text: String) -> String {
@@ -523,7 +402,7 @@ final class ZenzContext {
     func encodeEvaluationPrompt(
         _ prompt: String,
         memoizationCache: ZenzaiMemoizationCache
-    ) -> [llama_token] {
+    ) -> [NeuralToken] {
         if let cached = memoizationCache.cachedEvaluationPromptTokens(for: prompt) {
             return cached
         }
@@ -532,45 +411,34 @@ final class ZenzContext {
         return tokens
     }
 
-    func encode(_ text: String, addBOS: Bool, addEOS: Bool = false) -> [llama_token] {
+    func encode(_ text: String, addBOS: Bool, addEOS: Bool = false) -> [NeuralToken] {
         self.tokenize(text: self.preprocessText(text: text), add_bos: addBOS, add_eos: addEOS)
     }
 
-    func encodeRaw(_ text: String, addBOS: Bool, addEOS: Bool = false) -> [llama_token] {
+    func encodeRaw(_ text: String, addBOS: Bool, addEOS: Bool = false) -> [NeuralToken] {
         self.tokenize(text: text, add_bos: addBOS, add_eos: addEOS)
     }
 
-    func evaluationLogits(tokens: [llama_token], startOffset: Int) -> UnsafeMutablePointer<Float>? {
+    func evaluationLogits(tokens: [NeuralToken], startOffset: Int) -> UnsafeMutablePointer<Float>? {
         self.getLogits(tokens: tokens, logits_start_index: startOffset, seqId: evalSeqId)
     }
 
-    func inputPredictionLogits(tokens: [llama_token], startOffset: Int) -> UnsafeMutablePointer<Float>? {
+    func inputPredictionLogits(tokens: [NeuralToken], startOffset: Int) -> UnsafeMutablePointer<Float>? {
         self.getLogits(tokens: tokens, logits_start_index: startOffset, seqId: inputPredictionSeqId)
     }
 
     var vocabSize: Int {
-        Int(llama_vocab_n_tokens(self.sharedModel.vocab))
+        self.sharedModel.vocabularySize
     }
 
-    var eosToken: llama_token {
-        llama_vocab_eos(self.sharedModel.vocab)
+    var eosToken: NeuralToken {
+        self.sharedModel.eos
     }
 
-    func decodeTokens(_ tokens: [llama_token]) -> String {
+    func decodeTokens(_ tokens: [NeuralToken]) -> String {
         let cchars: [CChar] = tokens.flatMap(self.tokenToPiece)
         let data = Data(cchars.map { UInt8(bitPattern: $0) })
         return String(data: data, encoding: .utf8) ?? ""
-    }
-
-    private func llama_batch_add(_ batch: inout llama_batch, _ id: llama_token, _ pos: llama_pos, _ seq_ids: [llama_seq_id], logits: Bool) {
-        batch.token   [Int(batch.n_tokens)] = id
-        batch.pos     [Int(batch.n_tokens)] = pos
-        batch.n_seq_id[Int(batch.n_tokens)] = Int32(seq_ids.count)
-        for i in 0..<seq_ids.count {
-            batch.seq_id[Int(batch.n_tokens)]![Int(i)] = seq_ids[i]
-        }
-        batch.logits  [Int(batch.n_tokens)] = logits ? 1 : 0
-        batch.n_tokens += 1
     }
 
     private func preprocessText(text: String) -> String {
@@ -578,31 +446,31 @@ final class ZenzContext {
         // replace newline into null for zenz tokenizer
         text.replacingOccurrences(of: " ", with: "\u{3000}").replacingOccurrences(of: "\n", with: "")
     }
-    private func tokenize(text: String, add_bos: Bool, add_eos: Bool = false) -> [llama_token] {
+    private func tokenize(text: String, add_bos: Bool, add_eos: Bool = false) -> [NeuralToken] {
         let utf8Count = text.utf8.count
         let n_tokens = utf8Count + (add_bos ? 1 : 0)
-        let tokens = UnsafeMutablePointer<llama_token>.allocate(capacity: n_tokens)
-        let tokenCount = llama_tokenize(self.sharedModel.vocab, text, Int32(utf8Count), tokens, Int32(n_tokens), add_bos, false)
-        var swiftTokens: [llama_token] = if tokenCount < 0 {
-            [llama_vocab_bos(self.sharedModel.vocab)]
+        let tokens = UnsafeMutablePointer<NeuralToken>.allocate(capacity: n_tokens)
+        let tokenCount = self.sharedModel.tokenize(text, byteCount: Int32(utf8Count), into: tokens, capacity: Int32(n_tokens), addBOS: add_bos)
+        var swiftTokens: [NeuralToken] = if tokenCount < 0 {
+            [self.sharedModel.bos]
         } else {
             (0..<tokenCount).map {tokens[Int($0)]}
         }
         tokens.deallocate()
         if add_eos {
-            swiftTokens.append(llama_vocab_eos(self.sharedModel.vocab))
+            swiftTokens.append(self.sharedModel.eos)
         }
         return swiftTokens
     }
 
     /// - note: The result does not contain null-terminator
-    func tokenToPiece(token: llama_token) -> [CChar] {
+    func tokenToPiece(token: NeuralToken) -> [CChar] {
         let result = UnsafeMutablePointer<Int8>.allocate(capacity: 8)
         result.initialize(repeating: Int8(0), count: 8)
         defer {
             result.deallocate()
         }
-        let nTokens = llama_token_to_piece(self.sharedModel.vocab, token, result, 8, 0, false)
+        let nTokens = self.sharedModel.tokenPiece(token, into: result, capacity: 8)
 
         if nTokens < 0 {
             let newResult = UnsafeMutablePointer<Int8>.allocate(capacity: Int(-nTokens))
@@ -610,7 +478,7 @@ final class ZenzContext {
             defer {
                 newResult.deallocate()
             }
-            let nNewTokens = llama_token_to_piece(self.sharedModel.vocab, token, newResult, Int32(-nTokens), 0, false)
+            let nNewTokens = self.sharedModel.tokenPiece(token, into: newResult, capacity: -nTokens)
             let bufferPointer: UnsafeBufferPointer<Int8> = UnsafeBufferPointer(start: newResult, count: Int(nNewTokens))
             return Array(bufferPointer)
         } else {

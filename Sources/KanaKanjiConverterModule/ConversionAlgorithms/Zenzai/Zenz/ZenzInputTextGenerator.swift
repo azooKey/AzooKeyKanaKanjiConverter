@@ -1,6 +1,3 @@
-#if Zenzai || ZenzaiCPU
-import llama
-#endif
 
 import Algorithms
 import Foundation
@@ -56,7 +53,7 @@ struct ZenzInputTextGenerator {
             }
             let startIndex = (promptTokens.count - 1 - startOffset) * vocabSize
             let endIndex = (promptTokens.count - startOffset) * vocabSize
-            let tokenToPenaltyWeight: [llama_token: Float] = promptTokens.indexed().reduce(into: [:]) { dict, item in
+            let tokenToPenaltyWeight: [NeuralToken: Float] = promptTokens.indexed().reduce(into: [:]) { dict, item in
                 let (index, token) = item
                 // 現在位置から遠いほど減衰させる
                 dict[token, default: 0] += 2 / Float(promptTokens.count - index)
@@ -68,7 +65,7 @@ struct ZenzInputTextGenerator {
             var bestCharacter: Character?
             var bestNextText = ""
             for index in startIndex..<endIndex {
-                let token = llama_token(index - startIndex)
+                let token = NeuralToken(index - startIndex)
                 let repeatPenalty = Float(1.0 + tokenToPenaltyWeight[token, default: 0])
                 let value = logits[index] / repeatPenalty
                 let expValue = expf(value)

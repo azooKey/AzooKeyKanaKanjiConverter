@@ -36,22 +36,24 @@ else
   swift build -c $CONFIGURATION -Xcxx -xobjective-c++
 fi
 
-# Copy Required Resources
-sudo cp -R .build/${CONFIGURATION}/llama.framework /usr/local/lib/
-
-# add rpath
+# Install the native framework selected by SwiftPM when building with Zenzai.
 RPATH="/usr/local/lib/"
 BINARY_PATH=".build/${CONFIGURATION}/CliTool"
+linked_libraries=$(otool -L "$BINARY_PATH")
+ADDED_RPATH=0
+for framework in llama ZenzBackend; do
+  if grep -Fq "@rpath/$framework.framework/" <<< "$linked_libraries"; then
+    sudo cp -R ".build/${CONFIGURATION}/$framework.framework" "$RPATH"
+    if ! otool -l "$BINARY_PATH" | grep -Fq "$RPATH"; then
+      install_name_tool -add_rpath "$RPATH" "$BINARY_PATH"
+      ADDED_RPATH=1
+    fi
+  fi
+done
 
-if ! otool -l "$BINARY_PATH" | grep -q "$RPATH"; then
-    install_name_tool -add_rpath "$RPATH" "$BINARY_PATH"
-else
-    echo "✅ RPATH $RPATH is already present in $BINARY_PATH"
-fi
-# if debug mode, codesign is required to execute
-if [ "$USE_DEBUG" -eq 1 ]; then
-  echo "🔒 Signing the binary for debug mode..."
-  codesign --force --sign - .build/${CONFIGURATION}/CliTool
+# Editing Mach-O load commands invalidates the existing signature.
+if [ "$USE_DEBUG" -eq 1 ] || [ "$ADDED_RPATH" -eq 1 ]; then
+  codesign --force --sign - "$BINARY_PATH"
 fi
 
 # Install

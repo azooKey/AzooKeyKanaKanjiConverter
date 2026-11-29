@@ -4,7 +4,7 @@
 import PackageDescription
 import Foundation
 
-let swiftSettings: [SwiftSetting] = [
+var swiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("ExistentialAny"),
     .enableUpcomingFeature("MemberImportVisibility"),
     .enableUpcomingFeature("InternalImportsByDefault"),
@@ -160,15 +160,38 @@ let llamaCppTarget: Target = .binaryTarget(
 )
 #endif
 targets.append(llamaCppTarget)
+let zenzTraits: Set<String> = ["Zenzai", "ZenzaiCPU"]
+var linkedLlamaPlatforms: [Platform]?
+var neuralDependencies: [Target.Dependency] = ["CZenzBackend"]
+#if os(macOS)
+// Local validation before the signed XCFramework is published.
+if ProcessInfo.processInfo.environment["AZK_LOCAL_ZENZ_FRAMEWORK"] == "1" {
+    let frameworkPlatforms: [Platform] = [.macOS, .iOS]
+    swiftSettings.append(.define("AZKZenzFramework", .when(platforms: frameworkPlatforms)))
+    targets.append(.binaryTarget(
+        name: "ZenzBackend",
+        path: "Native/ZenzBackend/Artifacts/ZenzBackend.xcframework"
+    ))
+    neuralDependencies.append(.target(name: "ZenzBackend", condition: .when(platforms: frameworkPlatforms, traits: zenzTraits)))
+    linkedLlamaPlatforms = [.macCatalyst, .tvOS, .visionOS]
+}
+#endif
+targets.append(.target(
+    name: "CZenzBackend",
+    dependencies: [.target(name: "llama.cpp", condition: linkedLlamaPlatforms.map {
+        .when(platforms: $0, traits: zenzTraits)
+    } ?? .when(traits: zenzTraits))],
+    cSettings: [.define("AZK_ZENZ_BACKEND_ENABLED", .when(platforms: linkedLlamaPlatforms, traits: zenzTraits))],
+    linkerSettings: [.linkedLibrary("llama", .when(platforms: [.linux, .windows], traits: zenzTraits))]
+))
 targets.append(
     .target(
         name: "KanaKanjiConverterModule",
         dependencies: [
             "SwiftUtils",
             .target(name: "EfficientNGram"),
-            .target(name: "llama.cpp", condition: .when(traits: ["Zenzai", "ZenzaiCPU"])),
             .product(name: "Collections", package: "swift-collections"),
-        ],
+        ] + neuralDependencies,
         swiftSettings: swiftSettings
     )
 )
