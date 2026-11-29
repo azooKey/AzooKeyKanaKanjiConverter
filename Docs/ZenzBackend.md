@@ -1,5 +1,8 @@
 # Zenz の推論バックエンド
 
+> `ZenzBackend.xcframework` は AZKKC 専用のプライベートフレームワークです。単体利用や外部からの直接リンクはサポート対象外です。
+> リリース間の C API・ABI 互換性は保証しません。AZKKC が指定する対応バイナリを使用してください。
+
 AZKKC の Swift コードは、バージョン付き C ABI の関数テーブルを通じてモデルと推論コンテキストを操作します。現行の配布設定では C アダプターが既存の llama.cpp ライブラリを呼び出し、既存の SwiftPM 利用方法を維持します。
 
 `ZenzBackend.xcframework` には同じ C アダプターと llama.cpp b4846 を組み込みます。配布対象は macOS（arm64、x86_64）、iOS 実機（arm64）、iOS Simulator（arm64、x86_64）です。スライス間で共通なのは C ABI です。各スライスのネイティブ実装は、プラットフォームごとに更新できます。iOS の `ZenzaiCPU` では CPU のみを推論に使います。

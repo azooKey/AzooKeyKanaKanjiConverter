@@ -1,6 +1,10 @@
 #ifndef AZK_NEURAL_BACKEND_H
 #define AZK_NEURAL_BACKEND_H
 
+// Private implementation detail of AZKKC. Standalone use is unsupported.
+// The C API and ABI have no compatibility guarantees across releases.
+// Use the backend binary pinned by the matching AZKKC release.
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
