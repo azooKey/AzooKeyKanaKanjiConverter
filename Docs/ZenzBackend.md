@@ -3,9 +3,11 @@
 > `ZenzBackend.xcframework` は AZKKC 専用のプライベートフレームワークです。単体利用や外部からの直接リンクはサポート対象外です。
 > リリース間の C API・ABI 互換性は保証しません。AZKKC が指定する対応バイナリを使用してください。
 
-AZKKC の Swift コードは、バージョン付き C ABI の関数テーブルを通じてモデルと推論コンテキストを操作します。macOS・iOS で `Zenzai` または `ZenzaiCPU` を有効にすると、SwiftPM が `Package.swift` に固定された配布版を取得します。
+AZKKC の Swift コードは、バージョン付き C ABI の関数テーブルを通じてモデルと推論コンテキストを操作します。macOS・iOS・tvOS・visionOS で `Zenzai` または `ZenzaiCPU` を有効にすると、SwiftPM が `Package.swift` に固定された配布版を取得します。
 
-`ZenzBackend.xcframework` には同じ C アダプターと llama.cpp b4846 を組み込みます。配布対象は macOS（arm64、x86_64）、iOS 実機（arm64）、iOS Simulator（arm64、x86_64）です。スライス間で共通なのは C ABI です。各スライスのネイティブ実装は、プラットフォームごとに更新できます。iOS の `ZenzaiCPU` では CPU のみを推論に使います。
+`ZenzBackend.xcframework` には同じ C アダプターと llama.cpp b4846 を組み込みます。配布対象は macOS（arm64、x86_64）、iOS・tvOS・visionOS の実機（arm64）と Simulator（arm64、x86_64）です。スライス間で共通なのは C ABI です。各スライスのネイティブ実装は、プラットフォームごとに更新できます。iOS の `ZenzaiCPU` では CPU のみを推論に使います。
+
+llama.cpp は iOS 実機での少数トークンの処理速度と macOS Metal の安定性を踏まえて b4846 に固定しています。バージョン更新時は、iOS 実機の入力遅延、CPU の重み再配置によるメモリ使用量、Metal の終了時処理を再確認します。
 
 ## ローカルでの確認
 
