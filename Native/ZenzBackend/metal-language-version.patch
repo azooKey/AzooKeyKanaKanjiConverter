@@ -1,0 +1,16 @@
+--- a/ggml/src/ggml-metal/ggml-metal.m
++++ b/ggml/src/ggml-metal/ggml-metal.m
+@@ -90 +90,5 @@
+-        ctx->use_bfloat = ctx->has_bfloat;
++        if (@available(macOS 14.0, iOS 17.0, *)) {
++            ctx->use_bfloat = ctx->has_bfloat;
++        } else {
++            ctx->use_bfloat = false;
++        }
+@@ -636,0 +641,6 @@
++                // Older-SDK hosts can default to MSL 3.0 even on a BF16-capable device.
++                if (@available(macOS 14.0, iOS 17.0, *)) {
++                    if (ctx_dev->use_bfloat && options.languageVersion < MTLLanguageVersion3_1) {
++                        options.languageVersion = MTLLanguageVersion3_1;
++                    }
++                }
