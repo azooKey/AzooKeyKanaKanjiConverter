@@ -80,5 +80,6 @@ xcodebuild -create-xcframework \
 codesign --force --sign "${AZK_SIGN_IDENTITY:--}" "$stage/$name.xcframework"
 rm -rf "$out/$name.xcframework"
 ditto "$stage/$name.xcframework" "$out/$name.xcframework"
-ditto -c -k --keepParent "$out/$name.xcframework" "$out/$name.xcframework.zip"
+# SwiftPM extracts with unzip, which does not restore macOS AppleDouble metadata.
+ditto -c -k --norsrc --noextattr --noacl --keepParent "$out/$name.xcframework" "$out/$name.xcframework.zip"
 swift package compute-checksum "$out/$name.xcframework.zip"

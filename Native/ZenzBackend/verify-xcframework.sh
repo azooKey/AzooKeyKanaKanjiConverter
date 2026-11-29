@@ -2,11 +2,14 @@
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
-    echo "Usage: $0 ZenzBackend.xcframework" >&2
+    echo "Usage: $0 ZenzBackend.xcframework.zip" >&2
     exit 2
 fi
 
-bundle=$1
+staging=$(mktemp -d "${TMPDIR:-/tmp}/azk-verify.XXXXXXXX")
+trap 'rm -rf "$staging"' EXIT
+/usr/bin/unzip -q "$1" -d "$staging"
+bundle="$staging/ZenzBackend.xcframework"
 codesign --verify --strict --all-architectures -R='anchor apple generic' "$bundle"
 
 verify_slice() {

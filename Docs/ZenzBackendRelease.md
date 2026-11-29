@@ -15,6 +15,6 @@ Actions の **Release ZenzBackend** を `main` から実行し、未使用のリ
 ```bash
 AZK_SIGN_IDENTITY="<キーチェーンの署名ID>" \
     Native/ZenzBackend/build-xcframework.sh /tmp/zenz-backend
-Native/ZenzBackend/verify-xcframework.sh /tmp/zenz-backend/ZenzBackend.xcframework
+Native/ZenzBackend/verify-xcframework.sh /tmp/zenz-backend/ZenzBackend.xcframework.zip
 swift package compute-checksum /tmp/zenz-backend/ZenzBackend.xcframework.zip
 ```
