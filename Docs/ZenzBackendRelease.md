@@ -12,6 +12,8 @@ Actions の **Release ZenzBackend** を `main` から実行し、未使用のリ
 
 ## ローカルで署名する場合
 
+Xcode の macOS・iOS・tvOS・visionOS SDK と CMake 3.28 以上を用意し、AZKKC のルートで実行します。
+
 ```bash
 AZK_SIGN_IDENTITY="<キーチェーンの署名ID>" \
     Native/ZenzBackend/build-xcframework.sh /tmp/zenz-backend

@@ -164,16 +164,13 @@ let zenzTraits: Set<String> = ["Zenzai", "ZenzaiCPU"]
 var linkedLlamaPlatforms: [Platform]?
 var neuralDependencies: [Target.Dependency] = ["CZenzBackend"]
 #if os(macOS)
-let frameworkPlatforms: [Platform]
+let frameworkPlatforms: [Platform] = [.macOS, .iOS]
 if ProcessInfo.processInfo.environment["AZK_LOCAL_ZENZ_FRAMEWORK"] == "1" {
-    frameworkPlatforms = [.macOS, .iOS, .tvOS, .visionOS]
     targets.append(.binaryTarget(
         name: "ZenzBackend",
         path: "Native/ZenzBackend/Artifacts/ZenzBackend.xcframework"
     ))
 } else {
-    // Move tvOS and visionOS here once the expanded XCFramework has been released.
-    frameworkPlatforms = [.macOS, .iOS]
     targets.append(.binaryTarget(
         name: "ZenzBackend",
         url: "https://github.com/azooKey/AzooKeyKanaKanjiConverter/releases/download/zenz-backend-v3/ZenzBackend.xcframework.zip",
@@ -182,7 +179,7 @@ if ProcessInfo.processInfo.environment["AZK_LOCAL_ZENZ_FRAMEWORK"] == "1" {
 }
 swiftSettings.append(.define("AZKZenzFramework", .when(platforms: frameworkPlatforms)))
 neuralDependencies.append(.target(name: "ZenzBackend", condition: .when(platforms: frameworkPlatforms, traits: zenzTraits)))
-linkedLlamaPlatforms = [.macCatalyst, .tvOS, .visionOS].filter { !frameworkPlatforms.contains($0) }
+linkedLlamaPlatforms = [.macCatalyst, .tvOS, .visionOS]
 #endif
 targets.append(.target(
     name: "CZenzBackend",
