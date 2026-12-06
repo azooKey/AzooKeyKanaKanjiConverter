@@ -39,7 +39,7 @@ try converter.recordNagamochiHistory([
 ], options: options)
 ```
 
-明示的な候補訂正を1件だけ記録する場合は `recordNagamochiCorrection(_:replacing:options:)` も使えます。通常確定を含めた時系列は `recordNagamochiHistory(_:options:)` で渡してください。読み書きは `learningType` に従います。
+明示的な候補訂正を1件だけ記録する場合は `recordNagamochiCorrection(_:replacing:options:)` も使えます。通常確定を含めた時系列は `recordNagamochiHistory(_:options:correctionTerms:)` で渡してください。長い訂正の一部を検索に使うときは、訂正のインデックスに対応する `correctionTerms` にその部分の読みと表記を指定できます。読み書きは `learningType` に従います。
 
 変換時は AZKKC の辞書で候補の読みと表記を照合し、文書のまとまり、左右の文脈、訂正位置でチェックポイントを選びます。チェックポイントが見つからないときは、通常確定も取り込んだ直近の状態（Last）を使います。チェックポイントが退避済みなら、永続化した訂正辞書で見つけた表記を再生できます。ユーザ辞書の該当語も一時的に再生し、学習済みの訂正を優先します。
 

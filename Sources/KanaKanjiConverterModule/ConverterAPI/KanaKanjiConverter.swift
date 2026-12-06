@@ -331,21 +331,26 @@ public final class KanaKanjiConverter {
         return disk
     }
 
-    /// Appends the host's newly committed text in order. The host sends normal
-    /// confirmations as well as explicitly corrected spans, like the Desktop app.
+    /// Appends confirmations and corrections in order. `correctionTerms` contains
+    /// additional dictionary keys for the correction at each supplied record index.
     @discardableResult
-    public func recordNagamochiHistory(_ records: [ZenzaiHistoryRecord], options: ConvertRequestOptions) throws -> Bool {
-        try self.recordNagamochiHistory(records, options: options, context: options.zenzaiMode.checkpointContext)
-    }
-
-    private func recordNagamochiHistory(
-        _ records: [ZenzaiHistoryRecord], options: ConvertRequestOptions, context: ZenzaiCheckpointContext?
+    public func recordNagamochiHistory(
+        _ records: [ZenzaiHistoryRecord], options: ConvertRequestOptions,
+        correctionTerms: [Int: [ZenzaiCheckpointTerm]] = [:]
     ) throws -> Bool {
         let mode = options.zenzaiMode
+        let termsByRecord = correctionTerms.filter { index, _ in
+            guard records.indices.contains(index), case .correction = records[index] else { return false }
+            return true
+        }
+        var context = mode.checkpointContext
+        context?.correctionTerms = termsByRecord
         guard options.learningType.needUpdateMemory, let disk = try self.prepareNagamochiHistory(for: mode),
               self.recordZenzaiHistory(records, modelURL: mode.weightURL,
-                  generation: self.zenzaiCorrectionHistoryGeneration, checkpointContext: context,
-                  learnedCorrectionDirectory: mode.learnedCorrectionDirectory) else { return false }
+                  generation: self.zenzaiCorrectionHistoryGeneration, checkpointContext: context) else { return false }
+        if let directory = mode.learnedCorrectionDirectory {
+            self.learnZenzaiCorrections(records, aliases: termsByRecord.values.flatMap { $0 }, directory: directory)
+        }
         if let snapshot = disk.model.snapshotCorrectionHistory() {
             try disk.storage.save(snapshot)
         }
@@ -362,14 +367,10 @@ public final class KanaKanjiConverter {
     ) throws -> Bool {
         let reading = candidate.data.map(\.ruby).joined()
         guard candidate.isLearningTarget, !reading.isEmpty, previousCandidate?.text != candidate.text else { return false }
-        var context = options.zenzaiMode.checkpointContext
-        if let previousCandidate {
-            let previousTerms = Set(ZenzaiCheckpointTerm.fromConfirmedCandidate(previousCandidate, includeWords: true))
-            context?.correctionTerms[0] = ZenzaiCheckpointTerm.fromConfirmedCandidate(candidate, includeWords: true)
-                .filter { !previousTerms.contains($0) }
-        }
+        let previousTerms = Set(previousCandidate.map { ZenzaiCheckpointTerm.fromConfirmedCandidate($0, includeWords: true) } ?? [])
+        let terms = ZenzaiCheckpointTerm.fromConfirmedCandidate(candidate, includeWords: true).filter { !previousTerms.contains($0) }
         return try self.recordNagamochiHistory([.correction(reading: reading, surface: candidate.text)],
-                                              options: options, context: context)
+                                              options: options, correctionTerms: [0: terms])
     }
 
     /// Clears the model's stored Nagamochi history in the requested data container.
@@ -436,12 +437,13 @@ public final class KanaKanjiConverter {
         return state
     }
 
-    private func learnZenzaiCorrections(_ records: [ZenzaiHistoryRecord], directory: URL) {
-        let terms = records.compactMap { record -> ZenzaiCheckpointTerm? in
+    private func learnZenzaiCorrections(_ records: [ZenzaiHistoryRecord], aliases: [ZenzaiCheckpointTerm] = [], directory: URL) {
+        let corrections = records.compactMap { record -> ZenzaiCheckpointTerm? in
             guard case .correction(let reading, let surface) = record else { return nil }
-            let term = ZenzaiCheckpointTerm(reading: reading, surface: surface)
-            return term.canUseAsDictionaryHistory ? term : nil
+            return ZenzaiCheckpointTerm(reading: reading, surface: surface)
         }
+        var seen: Set<ZenzaiCheckpointTerm> = []
+        let terms = (corrections + aliases).filter { $0.canUseAsDictionaryHistory && seen.insert($0).inserted }
         guard !terms.isEmpty else { return }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

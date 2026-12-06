@@ -89,6 +89,31 @@ final class NagamochiHistoryIntegrationTests: XCTestCase {
         XCTAssertNotEqual(self.top("かたがく", converter: fresh, options: reading), "型学")
     }
 
+    func testCorrectionCanBeRetrievedByItsWordAfterRestart() throws {
+        let paths = try self.modelAndLibrary()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let mode = ConvertRequestOptions.ZenzaiMode.nagamochi(
+            weight: paths.model, backendLibrary: paths.library, correctionHistoryDirectory: root
+        )
+        let teacher = KanaKanjiConverter.withDefaultDictionary()
+        defer { teacher.releaseZenzaiResources() }
+        let term = ZenzaiCheckpointTerm(reading: "カタガク", surface: "型学")
+        XCTAssertTrue(try teacher.recordNagamochiHistory([
+            .confirmation(surface: "専攻について。"),
+            .correction(reading: "カタガクヲマナブ", surface: "型学を学ぶ"),
+            .confirmation(surface: "明日の予定を確認しました。")
+        ], options: self.options(.inputAndOutput, mode: mode, directory: root), correctionTerms: [1: [term]]))
+        teacher.releaseZenzaiResources()
+
+        let fresh = KanaKanjiConverter.withDefaultDictionary()
+        defer { fresh.releaseZenzaiResources() }
+        let reading = self.options(.onlyOutput, mode: mode, directory: root)
+        _ = self.top("かたがく", converter: fresh, options: reading)
+        XCTAssertEqual(fresh.lastZenzaiCheckpointLookup?.restored, true)
+    }
+
     func testReadsAnExistingDesktopTrialHistory() throws {
         let paths = try self.modelAndLibrary()
         let environment = ProcessInfo.processInfo.environment
