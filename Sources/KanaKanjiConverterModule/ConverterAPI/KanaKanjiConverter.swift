@@ -154,6 +154,13 @@ public final class KanaKanjiConverter {
         self.zenzaiMemoizationCache = .init()
     }
 
+    /// Releases the converter's native inference context before the host exits.
+    public func releaseZenzaiResources() {
+        self.zenz = nil
+        self.purgeZenzaiMemoizationCache()
+        self.invalidatePredictiveInputCache()
+    }
+
     private func getZenzaiPersonalization(mode: ConvertRequestOptions.ZenzaiMode.PersonalizationMode?) -> (mode: ConvertRequestOptions.ZenzaiMode.PersonalizationMode, base: EfficientNGram, personal: EfficientNGram)? {
         guard let mode else {
             return nil
@@ -258,13 +265,13 @@ public final class KanaKanjiConverter {
         return uniqueStableCandidates + additionalCandidates
     }
 
-    package func getModel(modelURL: URL) -> Zenz? {
-        if let model = self.zenz, model.resourceURL == modelURL {
+    package func getModel(modelURL: URL, backend: ZenzaiBackend = .zenz) -> Zenz? {
+        if let model = self.zenz, model.resourceURL == modelURL, model.backend == backend {
             self.zenzStatus = "load \(modelURL.absoluteString)"
             return model
         } else {
             do {
-                self.zenz = try Zenz.shared(resourceURL: modelURL)
+                self.zenz = try Zenz.shared(resourceURL: modelURL, backend: backend)
                 self.purgeZenzaiMemoizationCache()
                 self.sessions = self.sessions.mapValues { state in
                     let next = state
@@ -304,6 +311,7 @@ public final class KanaKanjiConverter {
             leftSideContext: leftSideContext,
             inputStyle: inputStyle,
             weightURL: options.zenzaiMode.weightURL,
+            backend: options.zenzaiMode.backend,
             versionDependentConfig: options.zenzaiMode.versionDependentMode
         )
         if let cachedPrediction = self.cachedPredictiveInputText(
@@ -313,7 +321,7 @@ public final class KanaKanjiConverter {
         ) {
             return cachedPrediction
         }
-        guard let zenz = self.getModel(modelURL: options.zenzaiMode.weightURL) else {
+        guard let zenz = self.getModel(modelURL: options.zenzaiMode.weightURL, backend: options.zenzaiMode.backend) else {
             self.invalidatePredictiveInputCache()
             print("zenz-v3 model unavailable")
             return ("", 0)
@@ -362,7 +370,7 @@ public final class KanaKanjiConverter {
                 debug("zenz mode is disabled")
                 return []
             }
-            guard let zenz = self.getModel(modelURL: options.zenzaiMode.weightURL) else {
+            guard let zenz = self.getModel(modelURL: options.zenzaiMode.weightURL, backend: options.zenzaiMode.backend) else {
                 debug("zenz model unavailable")
                 return []
             }
@@ -1231,7 +1239,7 @@ public final class KanaKanjiConverter {
         }
 
         // FIXME: enable cache based zenzai
-        if zenzaiMode.enabled, let model = self.getModel(modelURL: zenzaiMode.weightURL) {
+        if zenzaiMode.enabled, let model = self.getModel(modelURL: zenzaiMode.weightURL, backend: zenzaiMode.backend) {
             let (result, nodes, cache) = self.converter.all_zenzai(
                 inputData,
                 zenz: model,

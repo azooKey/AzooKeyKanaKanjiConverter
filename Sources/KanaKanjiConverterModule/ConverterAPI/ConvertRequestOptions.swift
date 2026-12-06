@@ -8,6 +8,16 @@
 
 public import Foundation
 
+package enum ZenzaiBackend: Sendable, Equatable {
+    case zenz
+    case nagamochi(library: URL)
+
+    var isRecurrent: Bool {
+        if case .nagamochi = self { return true }
+        return false
+    }
+}
+
 public struct ConvertRequestOptions: Sendable {
     public enum PredictionMode: Sendable, Equatable {
         case autoMix
@@ -255,11 +265,34 @@ public struct ConvertRequestOptions: Sendable {
                 versionDependentMode: versionDependentMode
             )
         }
+        /// Opt in to Nagamochi on Apple silicon macOS. The app supplies a trusted,
+        /// bundled libazk-nagamochi.dylib and an RWKV-7 GGUF weight file.
+        ///
+        /// This mode supports conversion with surrounding text. It does not persist
+        /// recurrent memory across conversions.
+        public static func nagamochi(
+            weight: URL,
+            backendLibrary: URL,
+            inferenceLimit: Int = 10,
+            requestRichCandidates: Bool = false,
+            context: ZenzaiV3DependentMode = .init()
+        ) -> Self {
+            ZenzaiMode(
+                enabled: true,
+                weightURL: weight,
+                inferenceLimit: inferenceLimit,
+                requestRichCandidates: requestRichCandidates,
+                versionDependentMode: .v3(context),
+                backend: .nagamochi(library: backendLibrary)
+            )
+        }
+
         var enabled: Bool
         var weightURL: URL
         var inferenceLimit: Int
         var requestRichCandidates: Bool
         var personalizationMode: PersonalizationMode?
         var versionDependentMode: ZenzaiVersionDependentMode
+        var backend: ZenzaiBackend = .zenz
     }
 }

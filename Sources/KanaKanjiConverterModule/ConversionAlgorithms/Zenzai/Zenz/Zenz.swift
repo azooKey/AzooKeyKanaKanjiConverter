@@ -32,28 +32,35 @@ private final class SharedZenzCache: @unchecked Sendable {
 
 package final class Zenz {
     package var resourceURL: URL
+    let backend: ZenzaiBackend
     private var zenzContext: ZenzContext?
     private let inferenceLock = NSLock()
 
-    package static func shared(resourceURL: URL) throws -> Zenz {
-        try SharedZenzCache.shared.zenz(resourceURL: resourceURL)
+    package static func shared(resourceURL: URL, backend: ZenzaiBackend = .zenz) throws -> Zenz {
+        // Keep recurrent contexts tied to the converter so they can release
+        // their Metal resources before process teardown.
+        if backend.isRecurrent {
+            return try Zenz(resourceURL: resourceURL, backend: backend)
+        }
+        return try SharedZenzCache.shared.zenz(resourceURL: resourceURL)
     }
 
-    init(resourceURL: URL) throws {
+    init(resourceURL: URL, backend: ZenzaiBackend = .zenz) throws {
         self.resourceURL = resourceURL
+        self.backend = backend
         // macOS 13〜15 の path(percentEncoded:) は相対 URL を baseURL に対して解決しない。
         let absoluteURL = resourceURL.absoluteURL
         do {
             #if canImport(Darwin)
             if #available(iOS 16, macOS 13, *) {
-                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path(percentEncoded: false))
+                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path(percentEncoded: false), backend: backend)
             } else {
                 // this is not percent-encoded
-                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path)
+                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path, backend: backend)
             }
             #else
             // this is not percent-encoded
-            self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path)
+            self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path, backend: backend)
             #endif
             debug("Loaded model \(resourceURL.lastPathComponent)")
         } catch {

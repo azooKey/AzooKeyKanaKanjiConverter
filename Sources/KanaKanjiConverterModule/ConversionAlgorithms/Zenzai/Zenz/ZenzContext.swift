@@ -7,11 +7,13 @@ import Foundation
 import SwiftUtils
 
 enum ZenzError: LocalizedError {
+    case couldNotLoadBackend(path: String)
     case couldNotLoadModel(path: String)
     case couldNotLoadContext
 
     var errorDescription: String? {
         switch self {
+        case .couldNotLoadBackend(let path): return "could not load Nagamochi backend at \(path)"
         case .couldNotLoadContext: return "failed to load context"
         case .couldNotLoadModel(path: let path): return "could not load model weight at \(path)"
         }
@@ -262,7 +264,7 @@ private final class SharedZenzModelCache: @unchecked Sendable {
             if let cached = self.cache.object(forKey: key) {
                 return cached
             }
-            let model = try NeuralRuntimeModel(path: path)
+            let model = try NeuralRuntimeModel(path: path, backend: .zenz)
             self.cache.setObject(model, forKey: key)
             return model
         }
@@ -337,8 +339,12 @@ final class ZenzContext {
     }
     #endif
 
-    static func createContext(path: String) throws -> ZenzContext {
-        let sharedModel = try SharedZenzModelCache.shared.model(path: path)
+    static func createContext(path: String, backend: ZenzaiBackend = .zenz) throws -> ZenzContext {
+        let sharedModel = if backend.isRecurrent {
+            try NeuralRuntimeModel(path: path, backend: backend)
+        } else {
+            try SharedZenzModelCache.shared.model(path: path)
+        }
         let context = try sharedModel.makeContext(threads: Int32(Self.inferenceThreadCount))
         return ZenzContext(sharedModel: sharedModel, context: context)
     }
@@ -348,7 +354,29 @@ final class ZenzContext {
         self.prevInputBySeq = [:]
     }
 
+    private func getRecurrentLogits(tokens: [NeuralToken], logitsStart: Int, sequence: Int32) -> UnsafeMutablePointer<Float>? {
+        let previous = self.prevInputBySeq[sequence] ?? []
+        // Recurrent state can be continued but cannot be truncated like a KV cache.
+        let prefixCount: Int
+        if !previous.isEmpty, previous.count <= logitsStart, previous.count < tokens.count, tokens.starts(with: previous) {
+            prefixCount = previous.count
+        } else {
+            guard self.context.removeSequence(sequence, from: 0) else { return nil }
+            prefixCount = 0
+        }
+        guard self.context.decode(tokens.dropFirst(prefixCount), position: prefixCount,
+                                  sequence: sequence, logitsStart: logitsStart - prefixCount) else {
+            self.prevInputBySeq[sequence] = nil
+            return nil
+        }
+        self.prevInputBySeq[sequence] = tokens
+        return self.context.logits
+    }
+
     private func getLogits(tokens: [NeuralToken], logits_start_index: Int = 0, seqId: Int32 = 0) -> UnsafeMutablePointer<Float>? {
+        if self.sharedModel.backend.isRecurrent {
+            return self.getRecurrentLogits(tokens: tokens, logitsStart: logits_start_index, sequence: seqId)
+        }
         let currentPrevInput = self.prevInputBySeq[seqId] ?? []
         var effectivePrevInput = currentPrevInput
 

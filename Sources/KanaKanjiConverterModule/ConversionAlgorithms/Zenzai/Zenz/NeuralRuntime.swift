@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS) && arch(arm64) && (Zenzai || ZenzaiCPU)
+import Darwin
+#endif
 
 typealias NeuralToken = Int32
 
@@ -8,12 +11,18 @@ import ZenzBackend
 import CZenzBackend
 #endif
 
-/// The function table and all native handles belong to this bundled framework.
+/// Keeps a backend and its function table alive as long as a native model uses them.
 private final class NeuralLibrary: @unchecked Sendable {
     static let shared = NeuralLibrary()
     let api: azk_neural_api_v1?
+    #if os(macOS) && arch(arm64) && (Zenzai || ZenzaiCPU)
+    private let dynamicHandle: UnsafeMutableRawPointer?
+    #endif
 
     private init() {
+        #if os(macOS) && arch(arm64) && (Zenzai || ZenzaiCPU)
+        self.dynamicHandle = nil
+        #endif
         #if (Zenzai || ZenzaiCPU) && AZKZenzFramework
         let entry = azk_neural_backend_v1()
         #else
@@ -25,12 +34,50 @@ private final class NeuralLibrary: @unchecked Sendable {
             self.api = nil
         }
     }
+    static func load(_ backend: ZenzaiBackend) throws -> NeuralLibrary {
+        switch backend {
+        case .zenz:
+            return .shared
+        case .nagamochi(let library):
+            #if os(macOS) && arch(arm64) && (Zenzai || ZenzaiCPU)
+            if let loaded = NeuralLibrary(url: library.absoluteURL) {
+                return loaded
+            }
+            #endif
+            throw ZenzError.couldNotLoadBackend(path: library.absoluteString)
+        }
+    }
+
+    #if os(macOS) && arch(arm64) && (Zenzai || ZenzaiCPU)
+    private init?(url: URL) {
+        guard url.isFileURL, let handle = dlopen(url.path(percentEncoded: false), RTLD_NOW | RTLD_LOCAL | RTLD_FIRST) else {
+            return nil
+        }
+        guard let symbol = dlsym(handle, "azk_neural_backend_v1"),
+              let entry = unsafeBitCast(symbol, to: azk_neural_entry_v1.self)(),
+              entry.pointee.size == MemoryLayout<azk_neural_api_v1>.size else {
+            dlclose(handle)
+            return nil
+        }
+        self.dynamicHandle = handle
+        self.api = entry.pointee
+    }
+
+    deinit {
+        if let dynamicHandle {
+            dlclose(dynamicHandle)
+        }
+    }
+    #endif
 }
 
 final class NeuralRuntimeModel {
     private let handle: OpaquePointer
 
     private let api: azk_neural_api_v1
+
+    private let library: NeuralLibrary
+    let backend: ZenzaiBackend
 
     private static let cpuOnly: Bool = {
         #if ZenzaiCPU
@@ -40,10 +87,13 @@ final class NeuralRuntimeModel {
         #endif
     }()
 
-    init(path: String) throws {
-        guard let api = NeuralLibrary.shared.api, let handle = api.load_model(path, Self.cpuOnly) else {
+    init(path: String, backend: ZenzaiBackend) throws {
+        let library = try NeuralLibrary.load(backend)
+        guard let api = library.api, let handle = api.load_model(path, Self.cpuOnly) else {
             throw ZenzError.couldNotLoadModel(path: path)
         }
+        self.library = library
+        self.backend = backend
         self.api = api
         self.handle = handle
     }
@@ -65,7 +115,7 @@ final class NeuralRuntimeModel {
     }
 
     func makeContext(threads: Int32) throws -> NeuralRuntimeContext {
-        guard let context = self.api.create_context(self.handle, threads, false, Self.cpuOnly) else {
+        guard let context = self.api.create_context(self.handle, threads, self.backend.isRecurrent, Self.cpuOnly) else {
             throw ZenzError.couldNotLoadContext
         }
         return NeuralRuntimeContext(model: self, api: self.api, handle: context)
