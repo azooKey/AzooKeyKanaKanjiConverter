@@ -281,6 +281,9 @@ final class ZenzContext {
 
     private let evalSeqId: Int32 = 0
     private let inputPredictionSeqId: Int32 = 1
+    private let historySeqId: Int32 = 2
+    private let correctionStagingSeqId: Int32 = 3
+    private var history: (id: UUID, position: Int)?
 
     private init(sharedModel: NeuralRuntimeModel, context: NeuralRuntimeContext) {
         self.sharedModel = sharedModel
@@ -352,19 +355,63 @@ final class ZenzContext {
     func resetContext() throws {
         self.context = try self.sharedModel.makeContext(threads: Int32(Self.inferenceThreadCount))
         self.prevInputBySeq = [:]
+        self.history = nil
+    }
+
+    func makeCorrectionCheckpoint(
+        term: NagamochiCorrectionTerm,
+        previous: NagamochiCorrectionHistory.Entry?,
+        store: NagamochiCorrectionHistory
+    ) -> (state: Data, position: Int)? {
+        let sequence = self.correctionStagingSeqId
+        guard self.sharedModel.backend.isRecurrent, self.context.removeSequence(sequence, from: 0) else { return nil }
+        defer { self.context.removeSequence(sequence, from: 0) }
+        var start = 0
+        if let previous, let state = store.load(previous),
+           self.context.restore(state, into: sequence),
+           self.context.sequencePosition(sequence) == Int32(previous.position - 1) {
+            start = previous.position
+        } else {
+            guard self.context.removeSequence(sequence, from: 0) else { return nil }
+        }
+        let record = ZenzPromptBuilder.correctionHistoryRecord(reading: term.reading, surface: term.surface)
+        let tokens = self.encode(record, addBOS: start == 0, addEOS: true)
+        guard !tokens.isEmpty, tokens.count <= 512, start <= Int(Int32.max) - tokens.count - 512,
+              self.context.decode(tokens[...], position: start, sequence: sequence, logitsStart: tokens.count),
+              let state = self.context.snapshot(sequence) else { return nil }
+        return (state, start + tokens.count)
+    }
+
+    func selectCorrectionCheckpoint(_ entry: NagamochiCorrectionHistory.Entry?, store: NagamochiCorrectionHistory?) -> UUID? {
+        guard self.sharedModel.backend.isRecurrent else { return nil }
+        if entry?.id == self.history?.id { return self.history?.id }
+        self.history = nil
+        self.prevInputBySeq[self.evalSeqId] = nil
+        self.context.removeSequence(self.evalSeqId, from: 0)
+        guard self.context.removeSequence(self.historySeqId, from: 0),
+              let entry, let state = store?.load(entry),
+              self.context.restore(state, into: self.historySeqId),
+              self.context.sequencePosition(self.historySeqId) == Int32(entry.position - 1) else { return nil }
+        self.history = (entry.id, entry.position)
+        return entry.id
     }
 
     private func getRecurrentLogits(tokens: [NeuralToken], logitsStart: Int, sequence: Int32) -> UnsafeMutablePointer<Float>? {
         let previous = self.prevInputBySeq[sequence] ?? []
+        let historyLength = sequence == self.evalSeqId ? self.history?.position ?? 0 : 0
         // Recurrent state can be continued but cannot be truncated like a KV cache.
         let prefixCount: Int
         if !previous.isEmpty, previous.count <= logitsStart, previous.count < tokens.count, tokens.starts(with: previous) {
             prefixCount = previous.count
         } else {
             guard self.context.removeSequence(sequence, from: 0) else { return nil }
+            if historyLength > 0 {
+                self.context.copySequence(from: self.historySeqId, to: sequence, end: -1)
+                guard self.context.sequencePosition(sequence) == Int32(historyLength - 1) else { return nil }
+            }
             prefixCount = 0
         }
-        guard self.context.decode(tokens.dropFirst(prefixCount), position: prefixCount,
+        guard self.context.decode(tokens.dropFirst(prefixCount), position: historyLength + prefixCount,
                                   sequence: sequence, logitsStart: logitsStart - prefixCount) else {
             self.prevInputBySeq[sequence] = nil
             return nil

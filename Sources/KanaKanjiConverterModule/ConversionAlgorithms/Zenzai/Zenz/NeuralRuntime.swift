@@ -154,6 +154,22 @@ final class NeuralRuntimeContext {
         self.api.copy_sequence(self.handle, source, destination, 0, end)
     }
 
+    func snapshot(_ sequence: Int32) -> Data? {
+        let size = self.api.state_size(self.handle, sequence)
+        guard size > 0, size <= NagamochiCorrectionHistory.maxStateSize else { return nil }
+        var data = Data(count: size)
+        let bytes = data.withUnsafeMutableBytes {
+            self.api.read_state(self.handle, $0.bindMemory(to: UInt8.self).baseAddress, size, sequence)
+        }
+        return bytes == size ? data : nil
+    }
+
+    func restore(_ data: Data, into sequence: Int32) -> Bool {
+        data.withUnsafeBytes {
+            self.api.write_state(self.handle, $0.bindMemory(to: UInt8.self).baseAddress, data.count, sequence) == data.count
+        }
+    }
+
     func sequencePosition(_ sequence: Int32) -> Int32 {
         self.api.sequence_position(self.handle, sequence)
     }

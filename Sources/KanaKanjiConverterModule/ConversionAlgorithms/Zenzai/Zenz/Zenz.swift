@@ -68,6 +68,24 @@ package final class Zenz {
         }
     }
 
+    func makeCorrectionCheckpoint(
+        term: NagamochiCorrectionTerm,
+        previous: NagamochiCorrectionHistory.Entry?,
+        store: NagamochiCorrectionHistory
+    ) -> (state: Data, position: Int)? {
+        self.inferenceLock.withLock {
+            self.zenzContext?.makeCorrectionCheckpoint(term: term, previous: previous, store: store)
+        }
+    }
+
+    func selectCorrectionCheckpoint(
+        _ entry: NagamochiCorrectionHistory.Entry?, store: NagamochiCorrectionHistory? = nil
+    ) -> UUID? {
+        self.inferenceLock.withLock {
+            self.zenzContext?.selectCorrectionCheckpoint(entry, store: store)
+        }
+    }
+
     package func endSession() {
         // contextはモデル単位で共有される。各呼び出し時にtoken prefixを照合して
         // 不一致範囲を除去するため、Converter単位のnative context再生成は不要。
@@ -137,6 +155,7 @@ package final class Zenz {
             guard let zenzContext else {
                 return ""
             }
+            _ = zenzContext.selectCorrectionCheckpoint(nil, store: nil)
             return ZenzPureGreedyDecoder.decode(
                 context: zenzContext,
                 leftSideContext: pureInput,
@@ -156,6 +175,7 @@ package final class Zenz {
             guard let zenzContext else {
                 return []
             }
+            _ = zenzContext.selectCorrectionCheckpoint(nil, store: nil)
             return ZenzaiTypoCandidateGenerator.generate(
                 context: zenzContext,
                 leftSideContext: leftSideContext,

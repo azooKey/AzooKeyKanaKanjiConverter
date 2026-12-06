@@ -81,6 +81,20 @@ extension Kana2Kanji {
             )
         }
 
+        // Keep the dictionary lattice and any committed prefix. The new
+        // recurrent state must evaluate the candidate again.
+        func forDifferentHistory() -> ZenzaiCache {
+            ZenzaiCache(
+                self.inputData,
+                constraint: self.prefixConstraint,
+                satisfyingCandidate: self.satisfyingCandidate,
+                evaluatedSatisfyingCandidate: nil,
+                prefixCandidate: self.prefixCandidate,
+                cachedLattice: self.cachedLattice,
+                cachedLatticeInputData: self.cachedLatticeInputData
+            )
+        }
+
         func getNewConstraint(for newInputData: ComposingText) -> PrefixConstraint {
             self.fixingPrefix(self.getReplaceableConstraint(for: newInputData), for: newInputData)
         }

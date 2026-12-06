@@ -132,7 +132,8 @@ static azk_context *create_context(azk_model *model, int32_t threads, bool recur
     if (!recurrent_history) {
         return NULL;
     }
-    params.n_seq_max = 2;
+    // Evaluation, input prediction, retrieved state, and correction staging.
+    params.n_seq_max = 4;
     params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     params.n_ubatch = 256;
 #else

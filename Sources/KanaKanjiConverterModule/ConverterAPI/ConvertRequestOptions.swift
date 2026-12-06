@@ -268,14 +268,15 @@ public struct ConvertRequestOptions: Sendable {
         /// Opt in to Nagamochi on Apple silicon macOS. The app supplies a trusted,
         /// bundled libazk-nagamochi.dylib and an RWKV-7 GGUF weight file.
         ///
-        /// This mode supports conversion with surrounding text. It does not persist
-        /// recurrent memory across conversions.
+        /// Pass a directory in the app's data container to opt in to persistent
+        /// correction checkpoints. Pass nil to convert without correction history.
         public static func nagamochi(
             weight: URL,
             backendLibrary: URL,
             inferenceLimit: Int = 10,
             requestRichCandidates: Bool = false,
-            context: ZenzaiV3DependentMode = .init()
+            context: ZenzaiV3DependentMode = .init(),
+            correctionHistoryDirectory: URL? = nil
         ) -> Self {
             ZenzaiMode(
                 enabled: true,
@@ -283,7 +284,8 @@ public struct ConvertRequestOptions: Sendable {
                 inferenceLimit: inferenceLimit,
                 requestRichCandidates: requestRichCandidates,
                 versionDependentMode: .v3(context),
-                backend: .nagamochi(library: backendLibrary)
+                backend: .nagamochi(library: backendLibrary),
+                correctionHistoryDirectory: correctionHistoryDirectory
             )
         }
 
@@ -294,5 +296,6 @@ public struct ConvertRequestOptions: Sendable {
         var personalizationMode: PersonalizationMode?
         var versionDependentMode: ZenzaiVersionDependentMode
         var backend: ZenzaiBackend = .zenz
+        var correctionHistoryDirectory: URL?
     }
 }

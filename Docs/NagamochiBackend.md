@@ -24,6 +24,20 @@ let mode = ConvertRequestOptions.ZenzaiMode.nagamochi(
 )
 ```
 
-既存の `.on(weight:...)` は Zenz を選びます。Nagamochi では連続したトークンの再帰状態を再利用し、入力が分岐した場合は該当する系列を先頭から評価します。アプリの履歴検索、訂正の確定・再生、状態の永続化はこの対応の対象外です。推論コンテキストはコンバーターが所有します。アプリ終了までコンバーターを保持する場合は、終了処理で `releaseZenzaiResources()` を呼んでください。
+既存の `.on(weight:...)` は Zenz を選びます。Nagamochi では連続したトークンの再帰状態を再利用し、入力が分岐した場合は該当する系列を先頭から評価します。推論コンテキストはコンバーターが所有します。アプリ終了までコンバーターを保持する場合は、終了処理で `releaseZenzaiResources()` を呼んでください。
 
 このライブラリは AZKKC 専用の内部実装です。呼び出し側は自身が同梱・署名した対応ライブラリを指定してください。リリース間の C API・ABI 互換性は保証しません。
+
+## 訂正履歴
+
+`nagamochi` の `correctionHistoryDirectory` にアプリのデータコンテナ内のディレクトリを指定すると、訂正の保存と検索が有効になります。
+
+ユーザーが候補を訂正して確定したとき、選んだ `Candidate` を `recordNagamochiCorrection(_:replacing:options:)` に渡します。部分確定の場合は訂正された範囲の候補を渡します。元の候補も渡すと、表記が変わった辞書語を検索キーに追加します。
+
+```swift
+try converter.recordNagamochiCorrection(selected, replacing: previous, options: options)
+```
+
+変換時は AZKKC の辞書で確定した読みの区間を探し、左右の文脈と訂正順を使って状態を選びます。見つからない入力は空の状態から変換します。訂正履歴の書き込みと読み出しは `learningType` に従います。
+
+保存先ではモデルとライブラリの組み合わせごとに最大256件の状態を保持します。状態はコンバーターを作り直した後も検索できます。モデルやライブラリを差し替えると別の履歴になります。`resetNagamochiCorrectionHistory(_:)` で指定したモデルの訂正履歴を削除できます。
