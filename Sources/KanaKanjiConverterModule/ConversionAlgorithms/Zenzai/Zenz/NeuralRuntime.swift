@@ -78,6 +78,7 @@ final class NeuralRuntimeModel {
 
     private let library: NeuralLibrary
     let backend: ZenzaiBackend
+    var isRecurrent: Bool { self.backend.isRecurrent }
 
     private static let cpuOnly: Bool = {
         #if ZenzaiCPU
@@ -114,8 +115,8 @@ final class NeuralRuntimeModel {
         self.api.token_piece(self.handle, token, buffer, capacity)
     }
 
-    func makeContext(threads: Int32) throws -> NeuralRuntimeContext {
-        guard let context = self.api.create_context(self.handle, threads, self.backend.isRecurrent, Self.cpuOnly) else {
+    func makeContext(threads: Int32, useRecurrentHistory: Bool = false) throws -> NeuralRuntimeContext {
+        guard let context = self.api.create_context(self.handle, threads, useRecurrentHistory, Self.cpuOnly) else {
             throw ZenzError.couldNotLoadContext
         }
         return NeuralRuntimeContext(model: self, api: self.api, handle: context)
@@ -150,13 +151,13 @@ final class NeuralRuntimeContext {
         self.api.remove_sequence(self.handle, sequence, start, -1)
     }
 
-    func copySequence(from source: Int32, to destination: Int32, end: Int32) {
-        self.api.copy_sequence(self.handle, source, destination, 0, end)
+    func copySequence(from source: Int32, to destination: Int32, start: Int32 = 0, end: Int32) {
+        self.api.copy_sequence(self.handle, source, destination, start, end)
     }
 
     func snapshot(_ sequence: Int32) -> Data? {
         let size = self.api.state_size(self.handle, sequence)
-        guard size > 0, size <= NagamochiCorrectionHistory.maxStateSize else { return nil }
+        guard size > 0, size <= 64 * 1024 * 1024 else { return nil }
         var data = Data(count: size)
         let bytes = data.withUnsafeMutableBytes {
             self.api.read_state(self.handle, $0.bindMemory(to: UInt8.self).baseAddress, size, sequence)
@@ -173,4 +174,12 @@ final class NeuralRuntimeContext {
     func sequencePosition(_ sequence: Int32) -> Int32 {
         self.api.sequence_position(self.handle, sequence)
     }
+}
+
+func withNeuralCacheAutoreleasePool<T>(_ body: () throws -> T) rethrows -> T {
+    #if canImport(ObjectiveC)
+    try autoreleasepool(invoking: body)
+    #else
+    try body()
+    #endif
 }

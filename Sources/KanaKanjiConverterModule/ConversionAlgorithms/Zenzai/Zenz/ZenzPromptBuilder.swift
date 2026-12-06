@@ -2,14 +2,14 @@ import Foundation
 import SwiftUtils
 
 enum ZenzPromptBuilder {
-    private static let inputTag = "\u{EE00}"
+    static let inputTag = "\u{EE00}"
     private static let outputTag = "\u{EE01}"
     private static let contextTag = "\u{EE02}"
     private static let rightContextTag = "\u{EE07}"
     static let alignmentSeparator = "\u{EE08}"
 
     static func correctionHistoryRecord(reading: String, surface: String) -> String {
-        self.inputTag + reading + self.outputTag + surface
+        inputTag + reading.toKatakana() + outputTag + surface
     }
 
     private static func trimmedContext(_ context: String, maxLength: Int?) -> String {

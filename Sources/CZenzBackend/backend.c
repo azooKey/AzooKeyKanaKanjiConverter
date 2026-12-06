@@ -129,11 +129,12 @@ static azk_context *create_context(azk_model *model, int32_t threads, bool recur
     params.no_perf = true;
     params.offload_kqv = !cpu_only;
 #if defined(AZK_NAGAMOCHI_BACKEND)
-    if (!recurrent_history) {
-        return NULL;
+    // Evaluation and prediction, plus prompt, live, staging, and checkpoint state
+    // when the caller opts in to the Desktop history path.
+    params.n_seq_max = recurrent_history ? 6 : 2;
+    if (recurrent_history) {
+        params.n_ctx = AZK_BATCH_SIZE * params.n_seq_max;
     }
-    // Evaluation, input prediction, retrieved state, and correction staging.
-    params.n_seq_max = 4;
     params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     params.n_ubatch = 256;
 #else

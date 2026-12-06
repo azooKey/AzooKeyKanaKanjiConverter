@@ -30,14 +30,20 @@ let mode = ConvertRequestOptions.ZenzaiMode.nagamochi(
 
 ## 訂正履歴
 
-`nagamochi` の `correctionHistoryDirectory` にアプリのデータコンテナ内のディレクトリを指定すると、訂正の保存と検索が有効になります。
-
-ユーザーが候補を訂正して確定したとき、選んだ `Candidate` を `recordNagamochiCorrection(_:replacing:options:)` に渡します。部分確定の場合は訂正された範囲の候補を渡します。元の候補も渡すと、表記が変わった辞書語を検索キーに追加します。
+`correctionHistoryDirectory` にアプリのデータコンテナ内の保存先を指定すると、Desktop 試用版の案2と同じ履歴を使えます。ホストは通常確定と訂正確定を実際の確定順で渡します。部分確定に対応する場合は、読みと表記を訂正された範囲に合わせます。
 
 ```swift
-try converter.recordNagamochiCorrection(selected, replacing: previous, options: options)
+try converter.recordNagamochiHistory([
+    .confirmation(surface: "案内を確認しました。"),
+    .correction(reading: "カタガク", surface: "型学"),
+], options: options)
 ```
 
-変換時は AZKKC の辞書で確定した読みの区間を探し、左右の文脈と訂正順を使って状態を選びます。見つからない入力は空の状態から変換します。訂正履歴の書き込みと読み出しは `learningType` に従います。
+明示的な候補訂正を1件だけ記録する場合は `recordNagamochiCorrection(_:replacing:options:)` も使えます。通常確定を含めた時系列は `recordNagamochiHistory(_:options:)` で渡してください。読み書きは `learningType` に従います。
 
-保存先ではモデルとライブラリの組み合わせごとに最大256件の状態を保持します。状態はコンバーターを作り直した後も検索できます。モデルやライブラリを差し替えると別の履歴になります。`resetNagamochiCorrectionHistory(_:)` で指定したモデルの訂正履歴を削除できます。
+変換時は AZKKC の辞書で候補の読みと表記を照合し、文書のまとまり、左右の文脈、訂正位置でチェックポイントを選びます。チェックポイントが見つからないときは、通常確定も取り込んだ直近の状態（Last）を使います。チェックポイントが退避済みなら、永続化した訂正辞書で見つけた表記を再生できます。ユーザ辞書の該当語も一時的に再生し、学習済みの訂正を優先します。
+
+- `searchCorrectionCheckpoints: false` でチェックポイント検索を止め、Last を使えます。
+- `useUserDictionaryHistory: false` でユーザ辞書の一時再生を止められます。
+
+検索用の状態は最大256件を参照順で管理し、直近8件をメモリにキャッシュします。対応する Nagamochi v1 の状態はブロック単位の INT4（AZK4 v1）で保存します。Last はネイティブ精度のまま `state.bin` に保存します。Desktop 試用版と同じ GGUF を使い、試用版の履歴ディレクトリを指定すると、対応する `state.bin`、`checkpoints/`、`learned-corrections/` を読み込めます。書き込みは1つのコンバーターに集約してください。`resetNagamochiCorrectionHistory(_:)` で指定したモデルの履歴を消去できます。

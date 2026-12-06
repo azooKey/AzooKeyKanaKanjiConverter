@@ -12,6 +12,19 @@ package enum ZenzaiBackend: Sendable, Equatable {
     case zenz
     case nagamochi(library: URL)
 
+    var cacheIdentity: String {
+        switch self {
+        case .zenz: "zenz"
+        case .nagamochi(let library): library.absoluteURL.absoluteString
+        }
+    }
+
+    static var bundledNagamochi: Self? {
+        Bundle.main.privateFrameworksURL.map {
+            .nagamochi(library: $0.appendingPathComponent("libazk-nagamochi.dylib"))
+        }
+    }
+
     var isRecurrent: Bool {
         if case .nagamochi = self { return true }
         return false
@@ -276,7 +289,9 @@ public struct ConvertRequestOptions: Sendable {
             inferenceLimit: Int = 10,
             requestRichCandidates: Bool = false,
             context: ZenzaiV3DependentMode = .init(),
-            correctionHistoryDirectory: URL? = nil
+            correctionHistoryDirectory: URL? = nil,
+            searchCorrectionCheckpoints: Bool = true,
+            useUserDictionaryHistory: Bool = true
         ) -> Self {
             ZenzaiMode(
                 enabled: true,
@@ -285,6 +300,13 @@ public struct ConvertRequestOptions: Sendable {
                 requestRichCandidates: requestRichCandidates,
                 versionDependentMode: .v3(context),
                 backend: .nagamochi(library: backendLibrary),
+                useRecurrentHistory: correctionHistoryDirectory != nil,
+                checkpointContext: correctionHistoryDirectory != nil && searchCorrectionCheckpoints
+                    ? .init(left: context.leftSideContext ?? "", right: context.rightSideContext ?? "",
+                            inferDocumentScope: true, useLearnedCandidates: true)
+                    : nil,
+                useUserDictionaryHistory: correctionHistoryDirectory != nil && useUserDictionaryHistory,
+                learnedCorrectionDirectory: correctionHistoryDirectory?.appendingPathComponent("learned-corrections", isDirectory: true),
                 correctionHistoryDirectory: correctionHistoryDirectory
             )
         }
@@ -296,6 +318,10 @@ public struct ConvertRequestOptions: Sendable {
         var personalizationMode: PersonalizationMode?
         var versionDependentMode: ZenzaiVersionDependentMode
         var backend: ZenzaiBackend = .zenz
+        var useRecurrentHistory = false
+        var checkpointContext: KanaKanjiConverter.ZenzaiCheckpointContext?
+        var useUserDictionaryHistory = false
+        var learnedCorrectionDirectory: URL?
         var correctionHistoryDirectory: URL?
     }
 }

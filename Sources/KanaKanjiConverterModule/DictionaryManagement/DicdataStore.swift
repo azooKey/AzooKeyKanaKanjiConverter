@@ -207,6 +207,30 @@ public final class DicdataStore {
         return [louds.searchNodeIndex(chars: charIDs)].compactMap {$0}
     }
 
+    /// Reject input that cannot hit the regular user dictionary before building a second lattice.
+    func mayMatchUserDictionary(in reading: String, state: DicdataStoreState) -> Bool {
+        if state.dynamicUserDictionary.contains(where: { reading.contains($0.ruby) }) { return true }
+        guard let louds = self.loadLOUDS(query: "user", state: state) else { return false }
+        return reading.contains { louds.searchCharNodeIndex(from: 1, char: self.character2charId($0)) != nil }
+    }
+
+    /// Check for an initial reading match before running a lattice over persisted corrections.
+    func mayMatchLearningMemory(in reading: String, state: DicdataStoreState) -> Bool {
+        guard state.learningMemoryManager.enabled else { return false }
+        let louds = self.loadLOUDS(query: "memory", state: state)
+        return Set(reading.map(self.character2charId)).contains { char in
+            louds?.searchCharNodeIndex(from: 1, char: char) != nil
+                || !state.learningMemoryManager.temporaryPrefixMatch(charIDs: [char]).isEmpty
+        }
+    }
+
+    func containsUserDictionaryTerm(_ term: ZenzaiCheckpointTerm, state: DicdataStoreState) -> Bool {
+        if state.dynamicUserDictionary.contains(where: { $0.ruby == term.reading && $0.word == term.surface }) { return true }
+        let indices = self.perfectMatchingSearch(query: "user", charIDs: term.reading.map(self.character2charId), state: state)
+        return !indices.isEmpty && self.getDicdataFromLoudstxt3(identifier: "user", indices: indices, state: state)
+            .contains { $0.ruby == term.reading && $0.word == term.surface }
+    }
+
     /// ユーザショートカット辞書から、rubyと完全一致するエントリを抽出して`DicdataElement`列を返す
     /// - Parameters:
     ///   - ruby: カタカナの読み（入力全文）
