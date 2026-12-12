@@ -9,7 +9,7 @@ fi
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
-revision=10131b23ee0dbd9d03dfc618cec9fe3402919277
+revision=1d50055985c521dde0d784f042b8fbc5fcd6958e
 fix="$here/metal-language-version.patch"
 patch_hash=$(shasum -a 256 < "$fix" | cut -c1-64)
 source="$out/llama-$revision-${patch_hash:0:12}"
