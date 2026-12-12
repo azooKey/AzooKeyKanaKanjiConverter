@@ -31,6 +31,7 @@ struct ZenzEvaluationCacheKey: Sendable, Equatable, Hashable {
     var requestRichCandidates: Bool
     var reusesAddressedPrefix: Bool
     var candidateSegments: [CandidateSegment]
+    var checkpointID: ZenzEvaluationHistoryKey? = nil
 }
 
 /// モデル評価結果を少量だけ保持する、スレッドセーフなLRUキャッシュ。
@@ -86,6 +87,7 @@ struct ZenzCandidateEvaluator {
         personalizationMode: (mode: ConvertRequestOptions.ZenzaiMode.PersonalizationMode, base: EfficientNGram, personal: EfficientNGram)?,
         versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode,
         memoizationCache: ZenzaiMemoizationCache,
+        prepareRecurrentPrompt: Bool,
         previousEvaluationPrompt: inout String?
     ) -> CandidateEvaluationResult {
         // 固定された部分は、表記を左文脈に移し、読みを入力から除いて、残りだけを評価する。
@@ -103,6 +105,7 @@ struct ZenzCandidateEvaluator {
                 personalizationMode: personalizationMode,
                 versionDependentConfig: versionDependentConfig,
                 memoizationCache: memoizationCache,
+                prepareRecurrentPrompt: prepareRecurrentPrompt,
                 previousEvaluationPrompt: &previousEvaluationPrompt
             )
         }
@@ -123,6 +126,7 @@ struct ZenzCandidateEvaluator {
             personalizationMode: personalizationMode,
             versionDependentConfig: self.appendingLeftSideContext(String(decoding: fixed, as: UTF8.self), to: versionDependentConfig),
             memoizationCache: memoizationCache,
+            prepareRecurrentPrompt: prepareRecurrentPrompt,
             previousEvaluationPrompt: &previousEvaluationPrompt
         )
         return self.prepending(fixed, to: result)
@@ -138,6 +142,7 @@ struct ZenzCandidateEvaluator {
         personalizationMode: (mode: ConvertRequestOptions.ZenzaiMode.PersonalizationMode, base: EfficientNGram, personal: EfficientNGram)?,
         versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode,
         memoizationCache: ZenzaiMemoizationCache,
+        prepareRecurrentPrompt: Bool,
         previousEvaluationPrompt: inout String?
     ) -> CandidateEvaluationResult {
         debug("Evaluate", candidate)
@@ -179,7 +184,8 @@ struct ZenzCandidateEvaluator {
                         isLearned: $0.metadata.contains(.isLearned),
                         isFromUserDictionary: $0.metadata.contains(.isFromUserDictionary)
                     )
-                }
+                },
+                checkpointID: context.evaluationCheckpointID
             )
         } else {
             nil
@@ -421,7 +427,9 @@ struct ZenzCandidateEvaluator {
             let evaluationTokens = Array(tokens.dropLast())
             guard let logits = context.evaluationLogits(
                 tokens: evaluationTokens,
-                startOffset: startOffset
+                startOffset: startOffset,
+                prepareRecurrentPrompt: prepareRecurrentPrompt,
+                promptTokenCount: promptTokens.count
             ) else {
                 debug("logits unavailable")
                 return .error

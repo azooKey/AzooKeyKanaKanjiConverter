@@ -8,6 +8,29 @@
 
 public import Foundation
 
+package enum ZenzaiBackend: Sendable, Equatable {
+    case zenz
+    case nagamochi(library: URL)
+
+    var cacheIdentity: String {
+        switch self {
+        case .zenz: "zenz"
+        case .nagamochi(let library): library.absoluteURL.absoluteString
+        }
+    }
+
+    static var bundledNagamochi: Self? {
+        Bundle.main.privateFrameworksURL.map {
+            .nagamochi(library: $0.appendingPathComponent("libazk-nagamochi.dylib"))
+        }
+    }
+
+    var isRecurrent: Bool {
+        if case .nagamochi = self { return true }
+        return false
+    }
+}
+
 public struct ConvertRequestOptions: Sendable {
     public enum PredictionMode: Sendable, Equatable {
         case autoMix
@@ -255,11 +278,50 @@ public struct ConvertRequestOptions: Sendable {
                 versionDependentMode: versionDependentMode
             )
         }
+        /// Opt in to Nagamochi on Apple silicon macOS. The app supplies a trusted,
+        /// bundled libazk-nagamochi.dylib and an RWKV-7 GGUF weight file.
+        ///
+        /// Pass a directory in the app's data container to opt in to persistent
+        /// correction checkpoints. Pass nil to convert without correction history.
+        public static func nagamochi(
+            weight: URL,
+            backendLibrary: URL,
+            inferenceLimit: Int = 10,
+            requestRichCandidates: Bool = false,
+            context: ZenzaiV3DependentMode = .init(),
+            correctionHistoryDirectory: URL? = nil,
+            searchCorrectionCheckpoints: Bool = true,
+            useUserDictionaryHistory: Bool = true
+        ) -> Self {
+            ZenzaiMode(
+                enabled: true,
+                weightURL: weight,
+                inferenceLimit: inferenceLimit,
+                requestRichCandidates: requestRichCandidates,
+                versionDependentMode: .v3(context),
+                backend: .nagamochi(library: backendLibrary),
+                useRecurrentHistory: correctionHistoryDirectory != nil,
+                checkpointContext: correctionHistoryDirectory != nil && searchCorrectionCheckpoints
+                    ? .init(left: context.leftSideContext ?? "", right: context.rightSideContext ?? "",
+                            inferDocumentScope: true, useLearnedCandidates: true)
+                    : nil,
+                useUserDictionaryHistory: correctionHistoryDirectory != nil && useUserDictionaryHistory,
+                learnedCorrectionDirectory: correctionHistoryDirectory?.appendingPathComponent("learned-corrections", isDirectory: true),
+                correctionHistoryDirectory: correctionHistoryDirectory
+            )
+        }
+
         var enabled: Bool
         var weightURL: URL
         var inferenceLimit: Int
         var requestRichCandidates: Bool
         var personalizationMode: PersonalizationMode?
         var versionDependentMode: ZenzaiVersionDependentMode
+        var backend: ZenzaiBackend = .zenz
+        var useRecurrentHistory = false
+        var checkpointContext: KanaKanjiConverter.ZenzaiCheckpointContext?
+        var useUserDictionaryHistory = false
+        var learnedCorrectionDirectory: URL?
+        var correctionHistoryDirectory: URL?
     }
 }

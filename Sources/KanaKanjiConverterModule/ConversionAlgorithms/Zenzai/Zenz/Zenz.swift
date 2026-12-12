@@ -14,15 +14,25 @@ private final class SharedZenzCache: @unchecked Sendable {
         self.cache.countLimit = 1
     }
 
-    func zenz(resourceURL: URL) throws -> Zenz {
-        try self.lock.withLock {
-            let key = resourceURL.absoluteString as NSString
-            if let cached = self.cache.object(forKey: key) {
-                return cached
+    func zenz(resourceURL: URL, backend: ZenzaiBackend) throws -> Zenz {
+        try withNeuralCacheAutoreleasePool {
+            try self.lock.withLock {
+                let key = "\(backend.cacheIdentity):\(resourceURL.absoluteString)" as NSString
+                if let cached = self.cache.object(forKey: key) {
+                    return cached
+                }
+                let zenz = try Zenz(resourceURL: resourceURL, backend: backend)
+                self.cache.setObject(zenz, forKey: key)
+                return zenz
             }
-            let zenz = try Zenz(resourceURL: resourceURL)
-            self.cache.setObject(zenz, forKey: key)
-            return zenz
+        }
+    }
+
+    func removeAll() {
+        withNeuralCacheAutoreleasePool {
+            self.lock.withLock {
+                self.cache.removeAllObjects()
+            }
         }
     }
 
@@ -32,28 +42,37 @@ private final class SharedZenzCache: @unchecked Sendable {
 
 package final class Zenz {
     package var resourceURL: URL
+    let backend: ZenzaiBackend
     private var zenzContext: ZenzContext?
     private let inferenceLock = NSLock()
 
-    package static func shared(resourceURL: URL) throws -> Zenz {
-        try SharedZenzCache.shared.zenz(resourceURL: resourceURL)
+    package static func shared(resourceURL: URL, backend: ZenzaiBackend = .zenz) throws -> Zenz {
+        if backend.isRecurrent {
+            return try Zenz(resourceURL: resourceURL, backend: backend)
+        }
+        return try SharedZenzCache.shared.zenz(resourceURL: resourceURL, backend: backend)
     }
 
-    init(resourceURL: URL) throws {
+    static func removeCachedModels() {
+        SharedZenzCache.shared.removeAll()
+        ZenzContext.removeCachedModels()
+    }
+
+    init(resourceURL: URL, useRecurrentHistory: Bool = false, backend: ZenzaiBackend = .zenz) throws {
         self.resourceURL = resourceURL
-        // macOS 13〜15 の path(percentEncoded:) は相対 URL を baseURL に対して解決しない。
-        let absoluteURL = resourceURL.absoluteURL
+        self.backend = backend
+        let resourceURL = resourceURL.absoluteURL
         do {
             #if canImport(Darwin)
             if #available(iOS 16, macOS 13, *) {
-                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path(percentEncoded: false))
+                self.zenzContext = try ZenzContext.createContext(path: resourceURL.path(percentEncoded: false), useRecurrentHistory: useRecurrentHistory, backend: backend)
             } else {
                 // this is not percent-encoded
-                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path)
+                self.zenzContext = try ZenzContext.createContext(path: resourceURL.path, useRecurrentHistory: useRecurrentHistory, backend: backend)
             }
             #else
             // this is not percent-encoded
-            self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path)
+            self.zenzContext = try ZenzContext.createContext(path: resourceURL.path, useRecurrentHistory: useRecurrentHistory, backend: backend)
             #endif
             debug("Loaded model \(resourceURL.lastPathComponent)")
         } catch {
@@ -66,6 +85,57 @@ package final class Zenz {
         // 不一致範囲を除去するため、Converter単位のnative context再生成は不要。
     }
 
+    func recordHistory(_ records: [KanaKanjiConverter.ZenzaiHistoryRecord], checkpointContext: KanaKanjiConverter.ZenzaiCheckpointContext?) -> Bool {
+        self.inferenceLock.withLock {
+            self.zenzContext?.appendHistory(records, checkpointContext: checkpointContext) ?? false
+        }
+    }
+
+    func configureCorrectionCheckpoints(directoryURL: URL) throws -> Bool {
+        try self.inferenceLock.withLock {
+            try self.zenzContext?.configureCorrectionCheckpoints(directoryURL: directoryURL) ?? false
+        }
+    }
+
+    func flushCorrectionCheckpoints(includeNewScopes: Bool) throws {
+        try self.inferenceLock.withLock {
+            try self.zenzContext?.flushCorrectionCheckpoints(includeNewScopes: includeNewScopes)
+        }
+    }
+
+    func checkpointTerms() -> Set<ZenzaiCheckpointTerm> {
+        self.inferenceLock.withLock { self.zenzContext?.checkpointTerms ?? [] }
+    }
+
+    func selectHistoryCheckpoint(reading: String, context: KanaKanjiConverter.ZenzaiCheckpointContext?,
+                                 learnedTerms: Set<ZenzaiCheckpointTerm>,
+                                 userDictionaryTerms: [ZenzaiCheckpointTerm],
+                                 learnedCorrectionTerms: [ZenzaiCheckpointTerm]) -> ZenzHistorySelection {
+        self.inferenceLock.withLock {
+            self.zenzContext?.selectHistoryCheckpoint(reading: reading, context: context, learnedTerms: learnedTerms,
+                                                      userDictionaryTerms: userDictionaryTerms,
+                                                      learnedCorrectionTerms: learnedCorrectionTerms) ?? .init()
+        }
+    }
+
+    func snapshotCorrectionHistory() -> Data? {
+        self.inferenceLock.withLock {
+            self.zenzContext?.snapshotCorrectionHistory()
+        }
+    }
+
+    func restoreCorrectionHistory(_ data: Data) -> Bool {
+        self.inferenceLock.withLock {
+            self.zenzContext?.restoreCorrectionHistory(data) ?? false
+        }
+    }
+
+    func resetCorrectionHistory() -> Bool {
+        self.inferenceLock.withLock {
+            self.zenzContext?.resetCorrectionHistory() ?? false
+        }
+    }
+
     func candidateEvaluate(
         convertTarget: String,
         convertTargetCursorPosition: Int? = nil,
@@ -75,13 +145,22 @@ package final class Zenz {
         personalizationMode: (mode: ConvertRequestOptions.ZenzaiMode.PersonalizationMode, base: EfficientNGram, personal: EfficientNGram)?,
         versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode,
         memoizationCache: ZenzaiMemoizationCache,
+        prepareRecurrentPrompt: Bool,
         previousEvaluationPrompt: inout String?
     ) -> CandidateEvaluationResult {
         self.inferenceLock.withLock {
             guard let zenzContext else {
                 return .error
             }
-            for candidate in candidates {
+            for var candidate in candidates {
+                if self.backend.isRecurrent {
+                    // Use ordinary model scores while keeping the original metadata for lookup and confirmation.
+                    let priorityMetadata: DicdataElementMetadata = [.isLearned, .isFromUserDictionary]
+                    for index in candidate.data.indices
+                    where !candidate.data[index].metadata.isDisjoint(with: priorityMetadata) {
+                        candidate.data[index].metadata.subtract(priorityMetadata)
+                    }
+                }
                 return ZenzCandidateEvaluator.evaluate(
                     context: zenzContext,
                     input: convertTarget.toKatakana(),
@@ -92,6 +171,7 @@ package final class Zenz {
                     personalizationMode: personalizationMode,
                     versionDependentConfig: versionDependentConfig,
                     memoizationCache: memoizationCache,
+                    prepareRecurrentPrompt: prepareRecurrentPrompt,
                     previousEvaluationPrompt: &previousEvaluationPrompt
                 )
             }

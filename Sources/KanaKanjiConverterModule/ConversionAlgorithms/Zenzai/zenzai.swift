@@ -81,6 +81,19 @@ extension Kana2Kanji {
             )
         }
 
+        /// 捨てるのは前のモデル状態から得た暫定制約と候補。辞書ラティスと明示的に固定された先頭候補は再利用する。
+        func forDifferentHistory() -> ZenzaiCache {
+            ZenzaiCache(
+                self.inputData,
+                constraint: PrefixConstraint([]),
+                satisfyingCandidate: nil,
+                evaluatedSatisfyingCandidate: nil,
+                prefixCandidate: self.prefixCandidate,
+                cachedLattice: self.cachedLattice,
+                cachedLatticeInputData: self.cachedLatticeInputData
+            )
+        }
+
         func getNewConstraint(for newInputData: ComposingText) -> PrefixConstraint {
             self.fixingPrefix(self.getReplaceableConstraint(for: newInputData), for: newInputData)
         }
@@ -192,19 +205,15 @@ extension Kana2Kanji {
         zenzaiMemoizationCache: ZenzaiMemoizationCache,
         inferenceLimit: Int,
         requestRichCandidates: Bool,
+        defersEvaluationForPendingInput: Bool,
         personalizationMode: (mode: ConvertRequestOptions.ZenzaiMode.PersonalizationMode, base: EfficientNGram, personal: EfficientNGram)?,
         versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode,
-        dicdataStoreState: DicdataStoreState
+        dicdataStoreState: DicdataStoreState,
+        checkpointID: ZenzEvaluationHistoryKey? = nil,
+        preferredLearnedTerms: Set<ZenzaiCheckpointTerm> = []
     ) -> (result: LatticeNode, lattice: Lattice, cache: ZenzaiCache) {
         let latticeInputData = Self.zenzaiLatticeInputData(for: inputData)
         let zenzInputCursorPosition = Self.zenzaiInputCursorPosition(for: inputData)
-        let inputStyle = inputData.input.last?.inputStyle ?? .direct
-        let defersEvaluationForPendingInput = !requestRichCandidates
-            && personalizationMode == nil
-            && self.resolvePredictiveInputSource(
-                composingText: inputData,
-                inputStyle: inputStyle
-            ).droppedSuffixCount > 0
         var constraint = zenzaiCache?.getNewConstraint(for: latticeInputData) ?? PrefixConstraint([])
         let prefixCandidate = zenzaiCache?.prefixCandidate(remainingIn: latticeInputData)
         let resolvedConversionCacheKey: ZenzResolvedConversionCacheKey? =
@@ -218,7 +227,8 @@ extension Kana2Kanji {
                     keyboardLanguage: dicdataStoreState.keyboardLanguage,
                     versionDependentConfig: versionDependentConfig,
                     prefixConstraint: constraint,
-                    inferenceLimit: inferenceLimit
+                    inferenceLimit: inferenceLimit,
+                    checkpointID: checkpointID
                 )
             } else {
                 nil
@@ -341,7 +351,7 @@ extension Kana2Kanji {
             } else if constraint.isEmpty {
                 draftResult = self.kana2lattice_all(
                     latticeInputData,
-                    N_best: 2,
+                    N_best: preferredLearnedTerms.isEmpty ? 2 : 3,
                     needTypoCorrection: false,
                     preprocessedLattice: preprocessedLattice,
                     dicdataStoreState: dicdataStoreState
@@ -379,12 +389,17 @@ extension Kana2Kanji {
             }
             let candidates = draftResult.result.getCandidateData().map(self.processClauseCandidate)
             constructedCandidates.append(contentsOf: zip(draftResult.result.prevs, candidates))
+            // Prefer an applicable learned spelling for the first draft; Zenzai still evaluates it in context.
+            let preferLearned = !preferredLearnedTerms.isEmpty && draftIteration == 0 && constraint.isEmpty
             var best: (Int, Candidate)?
-            for (i, cand) in candidates.enumerated() {
-                if let (_, c) = best, cand.value > c.value {
-                    best = (i, cand)
-                } else if best == nil {
-                    best = (i, cand)
+            var bestPriority = false
+            for (i, candidate) in candidates.enumerated() {
+                let preferred = preferLearned && candidate.data.contains {
+                    preferredLearnedTerms.contains(.init(reading: $0.ruby, surface: $0.word))
+                }
+                if best == nil || (preferred && !bestPriority) || (preferred == bestPriority && candidate.value > best!.1.value) {
+                    best = (i, candidate)
+                    bestPriority = preferred
                 }
             }
             draftIteration += 1
@@ -433,6 +448,7 @@ extension Kana2Kanji {
                     personalizationMode: personalizationMode,
                     versionDependentConfig: versionDependentConfig,
                     memoizationCache: zenzaiMemoizationCache,
+                    prepareRecurrentPrompt: inferenceLimit > 1,
                     previousEvaluationPrompt: &previousEvaluationPrompt
                 )
                 inferenceLimit -= 1

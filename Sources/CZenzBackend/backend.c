@@ -1,6 +1,6 @@
 #include "AZKNeuralBackend.h"
 
-#if !defined(AZK_ZENZ_BACKEND_ENABLED)
+#if !defined(AZK_ZENZ_BACKEND_ENABLED) && !defined(AZK_NAGAMOCHI_BACKEND)
 
 const azk_neural_api_v1 *azk_linked_neural_backend_v1(void) {
     return NULL;
@@ -8,11 +8,15 @@ const azk_neural_api_v1 *azk_linked_neural_backend_v1(void) {
 
 #else
 
-#if defined(AZK_ZENZ_BUNDLED_LLAMA)
+#if defined(AZK_ZENZ_BUNDLED_LLAMA) || defined(AZK_NAGAMOCHI_BACKEND)
 #include "llama.h"
 #include "ggml-backend.h"
 #define AZK_ENTRY azk_neural_backend_v1
+#if defined(AZK_NAGAMOCHI_BACKEND)
+#define AZK_REVISION "b9637-azookey.1"
+#else
 #define AZK_REVISION "b4846"
+#endif
 #else
 #if defined(__APPLE__)
 #include <llama/llama.h>
@@ -77,7 +81,11 @@ static azk_model *load_model(const char *path, bool cpu_only) {
     if (!model) {
         return NULL;
     }
-    if (!llama_model_get_vocab(model)) {
+    if (!llama_model_get_vocab(model)
+#if defined(AZK_NAGAMOCHI_BACKEND)
+            || !llama_model_is_recurrent(model)
+#endif
+    ) {
         llama_model_free(model);
         return NULL;
     }
@@ -120,11 +128,22 @@ static azk_context *create_context(azk_model *model, int32_t threads, bool recur
     params.n_threads_batch = threads;
     params.no_perf = true;
     params.offload_kqv = !cpu_only;
+#if defined(AZK_NAGAMOCHI_BACKEND)
+    // Evaluation and prediction, plus prompt, live, staging, and checkpoint state
+    // when the caller opts in to the Desktop history path.
+    params.n_seq_max = recurrent_history ? 6 : 2;
+    if (recurrent_history) {
+        params.n_ctx = AZK_BATCH_SIZE * params.n_seq_max;
+    }
+    params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    params.n_ubatch = 256;
+#else
     if (recurrent_history) {
         return NULL;
     }
     params.flash_attn = true;
     params.n_ubatch = 64;
+#endif
     struct llama_context *llama = llama_init_from_model((struct llama_model *)model, params);
     if (!llama) {
         return NULL;
@@ -166,15 +185,27 @@ static float *logits(azk_context *context) {
 }
 
 static bool remove_sequence(azk_context *context, int32_t sequence, int32_t start, int32_t end) {
+#if defined(AZK_NAGAMOCHI_BACKEND)
+    return llama_memory_seq_rm(llama_get_memory(context->llama), sequence, start, end);
+#else
     return llama_kv_cache_seq_rm(context->llama, sequence, start, end);
+#endif
 }
 
 static void copy_sequence(azk_context *context, int32_t source, int32_t target, int32_t start, int32_t end) {
+#if defined(AZK_NAGAMOCHI_BACKEND)
+    llama_memory_seq_cp(llama_get_memory(context->llama), source, target, start, end);
+#else
     llama_kv_cache_seq_cp(context->llama, source, target, start, end);
+#endif
 }
 
 static int32_t sequence_position(azk_context *context, int32_t sequence) {
+#if defined(AZK_NAGAMOCHI_BACKEND)
+    return llama_memory_seq_pos_max(llama_get_memory(context->llama), sequence);
+#else
     return llama_kv_cache_seq_pos_max(context->llama, sequence);
+#endif
 }
 
 static size_t state_size(azk_context *context, int32_t sequence) {
