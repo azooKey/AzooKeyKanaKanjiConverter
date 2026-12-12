@@ -22,8 +22,8 @@ if [[ ! -f "$source/include/llama.h" ]]; then
 fi
 
 # Keep BF16 kernels available to both Xcode and SwiftPM-built host programs.
-if ! patch -s -d "$source" -p1 --dry-run --reverse --force < "$fix"; then
-    patch -d "$source" -p1 --forward --batch < "$fix"
+if ! patch -s -F 0 -d "$source" -p1 --dry-run --reverse --force < "$fix"; then
+    patch -F 0 -d "$source" -p1 --forward --batch < "$fix"
 fi
 
 name=ZenzBackend

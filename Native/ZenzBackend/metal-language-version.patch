@@ -1,16 +1,28 @@
 --- a/ggml/src/ggml-metal/ggml-metal.m
 +++ b/ggml/src/ggml-metal/ggml-metal.m
-@@ -90 +90,5 @@
+@@ -87,7 +87,11 @@
+         ctx->has_bfloat |= [ctx->mtl_device supportsFamily:MTLGPUFamilyApple6];
+ 
+ #if defined(GGML_METAL_USE_BF16)
 -        ctx->use_bfloat = ctx->has_bfloat;
 +        if (@available(macOS 14.0, iOS 17.0, tvOS 17.0, visionOS 1.0, *)) {
 +            ctx->use_bfloat = ctx->has_bfloat;
 +        } else {
 +            ctx->use_bfloat = false;
 +        }
-@@ -636,0 +641,6 @@
+ #else
+         ctx->use_bfloat = false;
+ #endif
+@@ -646,6 +650,12 @@
+ 
+                 MTLCompileOptions * options = [MTLCompileOptions new];
+                 options.preprocessorMacros = prep;
 +                // Older-SDK hosts can default to MSL 3.0 even on a BF16-capable device.
 +                if (@available(macOS 14.0, iOS 17.0, tvOS 17.0, visionOS 1.0, *)) {
 +                    if (ctx_dev->use_bfloat && options.languageVersion < MTLLanguageVersion3_1) {
 +                        options.languageVersion = MTLLanguageVersion3_1;
 +                    }
 +                }
+ 
+                 //[options setFastMathEnabled:false];
+ 
