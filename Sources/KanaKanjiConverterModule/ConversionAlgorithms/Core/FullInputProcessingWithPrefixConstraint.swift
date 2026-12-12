@@ -116,7 +116,8 @@ extension Kana2Kanji {
         let constraintBytes = constraint.constraint
         let constraintLength = constraintBytes.count
         let fixedByteCount = constraint.fixedPrefix?.byteCount ?? 0
-        let enforcesConstraintOnStaticDictionary = !constraint.ignoreMemoryAndUserDictionary
+        // 再探索では学習・ユーザ辞書の候補にも、モデルが返した表記の制約を適用する。
+        let enforcesConstraintOnAllCandidates = constraint.ignoreMemoryAndUserDictionary
         // 「i文字目から始まるnodes」に対して
         for (isHead, nodeArray) in lattice.indexedNodes(indices: latticeIndices) {
             // それぞれのnodeに対して
@@ -138,7 +139,7 @@ extension Kana2Kanji {
                         constraintBytes: constraintBytes
                     )
                     if nextIndex.surfaceIndex == surfaceCount {
-                        if enforcesConstraintOnStaticDictionary,
+                        if enforcesConstraintOnAllCandidates ||
                            node.data.metadata.isDisjoint(with: [.isLearned, .isFromUserDictionary]) {
                             let condition = if constraint.hasEOS {
                                 matchState.matched == constraintLength
@@ -174,7 +175,7 @@ extension Kana2Kanji {
                            current.totalValue >= newValue {
                             continue
                         }
-                        if enforcesConstraintOnStaticDictionary,
+                        if enforcesConstraintOnAllCandidates ||
                            nextNode.data.metadata.isDisjoint(with: [.isLearned, .isFromUserDictionary]) {
                             guard matchState.matched
                                 == min(matchState.total, constraintLength) else {
@@ -241,8 +242,7 @@ extension Kana2Kanji {
                         self.computeMatchedAndTotalLength(prev: node.prevs[idx], currentWord: node.data.word, constraintBytes: constraintBytes)
                     }
                     for index in node.prevs.indices {
-                        // 学習データやユーザ辞書由来の場合は素通しする
-                        if enforcesConstraintOnStaticDictionary,
+                        if enforcesConstraintOnAllCandidates ||
                            node.data.metadata.isDisjoint(with: [.isLearned, .isFromUserDictionary]) {
                             let (matched, total) = mtPerPrev[index]
                             // 最終チェック（EOS時の条件に合わせる）
@@ -297,8 +297,7 @@ extension Kana2Kanji {
                             // 制約 AB 単語 ABC (OK)
                             // 制約 AB 単語 A   (OK)
                             // 制約 AB 単語 AC  (NG)
-                            // ただし、学習データやユーザ辞書由来の場合は素通しする
-                            if enforcesConstraintOnStaticDictionary,
+                            if enforcesConstraintOnAllCandidates ||
                                nextnode.data.metadata.isDisjoint(with: [.isLearned, .isFromUserDictionary]) {
                                 let (matchedPrev, totalPrev) = mtPerPrev[index]
                                 // ensure no prior mismatch
