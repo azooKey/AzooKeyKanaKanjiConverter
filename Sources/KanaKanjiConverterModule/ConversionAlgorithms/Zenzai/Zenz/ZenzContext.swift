@@ -275,14 +275,16 @@ private final class SharedZenzModelCache: @unchecked Sendable {
 final class ZenzContext {
     private let sharedModel: NeuralRuntimeModel
     private var context: NeuralRuntimeContext
+    private let threads: Int32
     private var prevInputBySeq: [Int32: [NeuralToken]] = [:]
 
     private let evalSeqId: Int32 = 0
     private let inputPredictionSeqId: Int32 = 1
 
-    private init(sharedModel: NeuralRuntimeModel, context: NeuralRuntimeContext) {
+    private init(sharedModel: NeuralRuntimeModel, threads: Int32) throws {
         self.sharedModel = sharedModel
-        self.context = context
+        self.threads = threads
+        self.context = try sharedModel.makeContext(threads: threads)
     }
 
     /// 対話的な推論に使うCPUスレッド数を実行環境のトポロジーから決定する。
@@ -337,14 +339,17 @@ final class ZenzContext {
     }
     #endif
 
-    static func createContext(path: String) throws -> ZenzContext {
-        let sharedModel = try SharedZenzModelCache.shared.model(path: path)
-        let context = try sharedModel.makeContext(threads: Int32(Self.inferenceThreadCount))
-        return ZenzContext(sharedModel: sharedModel, context: context)
+    static func createContext(path: String, cpuThreadCount: Int32? = nil) throws -> ZenzContext {
+        if let cpuThreadCount {
+            let model = try NeuralRuntimeModel(path: path, cpuOnly: true)
+            return try ZenzContext(sharedModel: model, threads: cpuThreadCount)
+        }
+        let model = try SharedZenzModelCache.shared.model(path: path)
+        return try ZenzContext(sharedModel: model, threads: Int32(Self.inferenceThreadCount))
     }
 
     func resetContext() throws {
-        self.context = try self.sharedModel.makeContext(threads: Int32(Self.inferenceThreadCount))
+        self.context = try self.sharedModel.makeContext(threads: self.threads)
         self.prevInputBySeq = [:]
     }
 
