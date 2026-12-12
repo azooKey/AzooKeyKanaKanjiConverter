@@ -81,13 +81,12 @@ extension Kana2Kanji {
             )
         }
 
-        /// Preserve the dictionary lattice and draft hint across model states.
-        /// The draft must be verified again by the newly chosen model state.
+        /// 捨てるのは前のモデル状態から得た暫定制約と候補。辞書ラティスと明示的に固定された先頭候補は再利用する。
         func forDifferentHistory() -> ZenzaiCache {
             ZenzaiCache(
                 self.inputData,
-                constraint: self.prefixConstraint,
-                satisfyingCandidate: self.satisfyingCandidate,
+                constraint: PrefixConstraint([]),
+                satisfyingCandidate: nil,
                 evaluatedSatisfyingCandidate: nil,
                 prefixCandidate: self.prefixCandidate,
                 cachedLattice: self.cachedLattice,
