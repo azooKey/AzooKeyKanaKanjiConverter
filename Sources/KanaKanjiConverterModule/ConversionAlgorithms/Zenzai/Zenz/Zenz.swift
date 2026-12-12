@@ -39,21 +39,21 @@ package final class Zenz {
         try SharedZenzCache.shared.zenz(resourceURL: resourceURL)
     }
 
-    init(resourceURL: URL) throws {
+    init(resourceURL: URL, cpuThreadCount: Int32? = nil) throws {
         self.resourceURL = resourceURL
         // macOS 13〜15 の path(percentEncoded:) は相対 URL を baseURL に対して解決しない。
         let absoluteURL = resourceURL.absoluteURL
         do {
             #if canImport(Darwin)
             if #available(iOS 16, macOS 13, *) {
-                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path(percentEncoded: false))
+                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path(percentEncoded: false), cpuThreadCount: cpuThreadCount)
             } else {
                 // this is not percent-encoded
-                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path)
+                self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path, cpuThreadCount: cpuThreadCount)
             }
             #else
             // this is not percent-encoded
-            self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path)
+            self.zenzContext = try ZenzContext.createContext(path: absoluteURL.path, cpuThreadCount: cpuThreadCount)
             #endif
             debug("Loaded model \(resourceURL.lastPathComponent)")
         } catch {

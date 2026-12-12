@@ -151,8 +151,8 @@ if ProcessInfo.processInfo.environment["AZK_LOCAL_ZENZ_FRAMEWORK"] == "1" {
 } else {
     targets.append(.binaryTarget(
         name: "ZenzBackend",
-        url: "https://github.com/azooKey/AzooKeyKanaKanjiConverter/releases/download/zenz-backend-v4/ZenzBackend.xcframework.zip",
-        checksum: "cb0b60fa6dd2ea8f8284dee3ece874a518691fe4adcb18af94f488e891a1d26a"
+        url: "https://github.com/azooKey/AzooKeyKanaKanjiConverter/releases/download/zenz-backend-v5-beta.1/ZenzBackend.xcframework.zip",
+        checksum: "052ebba9354af46f8188dbcb3df14ff949a20f770baf96e55b35bf80cd02de83"
     ))
 }
 swiftSettings.append(.define("AZKZenzFramework", .when(platforms: frameworkPlatforms)))
