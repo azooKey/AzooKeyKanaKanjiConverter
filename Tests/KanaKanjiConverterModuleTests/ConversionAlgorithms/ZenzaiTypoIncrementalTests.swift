@@ -63,6 +63,8 @@ final class ZenzaiTypoIncrementalTests: XCTestCase {
         let scenarios: [(String, InputStyle)] = [
             ("かなかんじへんかん", .direct),
             ("konobunshou", .roman2kana),
+            // w連打（#344）ではpendingが最大3文字になる
+            ("kawwwwawwa", .roman2kana),
             ("konobjxp", .mapped(id: .defaultAZIK))
         ]
         let context = DeterministicCharacterContext()

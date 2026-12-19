@@ -442,6 +442,9 @@ enum ZenzaiTypoCandidateGenerator {
         private let context: Context
         private let cache: ZenzaiTypoGenerationCache
         private let metrics: MetricsRecorder?
+        /// `ComposingText`と同じw連打の規則（#344）を適用するか。
+        /// 遷移キャッシュは`prepareInputStyle`で入力方式ごとに破棄されるため、キャッシュキーには含めない。
+        let passesThroughRepeatedW: Bool
 
         init(
             context: Context,
@@ -453,6 +456,7 @@ enum ZenzaiTypoCandidateGenerator {
             self.context = context
             self.cache = cache
             self.metrics = metrics
+            self.passesThroughRepeatedW = RepeatedWPassthrough.isEnabled(for: inputStyle)
             self.prepareFiniteHistoryCache()
             self.prepareInputStyle(inputStyle)
             self.preparePrompt(leftSideContext: leftSideContext)
@@ -576,7 +580,8 @@ enum ZenzaiTypoCandidateGenerator {
             let value = ZenzaiTypoCandidateGenerator.computeConsumeWithEmission(
                 pending: pending,
                 newCharacter: newCharacter,
-                table: table
+                table: table,
+                passesThroughRepeatedW: self.passesThroughRepeatedW
             )
             self.cache.inputTransitionCache[key] = .init(emitted: value.emitted, pending: value.pending)
             return value
@@ -589,6 +594,7 @@ enum ZenzaiTypoCandidateGenerator {
             let tokenIDs = ZenzaiTypoCandidateGenerator.computePendingFirstTokenIDs(
                 pending: pending,
                 table: table,
+                passesThroughRepeatedW: self.passesThroughRepeatedW,
                 scorer: &self
             )
             self.cache.pendingFirstTokenIDsCache[pending] = tokenIDs
@@ -884,8 +890,11 @@ enum ZenzaiTypoCandidateGenerator {
         let bestScore = sorted[0].score
 
         var unique: [String: ZenzaiTypoCandidate] = [:]
+        let passesThroughRepeatedW = RepeatedWPassthrough.isEnabled(for: inputStyle)
         for hypothesis in sorted {
-            let convertedText = hypothesis.emittedText + (hypothesis.generatorState?.pending ?? "")
+            let pending = hypothesis.generatorState?.pending ?? ""
+            let pendingDisplay = passesThroughRepeatedW ? Self.applyInputTable(raw: pending, table: mode.table, passesThroughRepeatedW: true) : pending
+            let convertedText = hypothesis.emittedText + pendingDisplay
             let candidate = ZenzaiTypoCandidate(
                 correctedInput: hypothesis.correctedInput,
                 convertedText: convertedText,
@@ -1362,43 +1371,70 @@ enum ZenzaiTypoCandidateGenerator {
     private static func computeConsumeWithEmission(
         pending: String,
         newCharacter: Character,
-        table: InputTable
+        table: InputTable,
+        passesThroughRepeatedW: Bool
     ) -> (emitted: String, pending: String) {
         let raw = pending + String(newCharacter)
-        let converted = Self.applyInputTable(raw: raw, table: table)
-        let nextPending = Self.pendingSuffix(raw: raw, converted: converted, table: table)
+        let converted = Self.applyInputTable(raw: raw, table: table, passesThroughRepeatedW: passesThroughRepeatedW)
+        let nextPending = Self.pendingSuffix(raw: raw, converted: converted, table: table, passesThroughRepeatedW: passesThroughRepeatedW)
         guard !nextPending.isEmpty else {
             return (converted, "")
         }
-        guard converted.count >= nextPending.count else {
+        // w連打のpending「ww」は表示が「ッw」になるため、生入力ではなく表示の長さで切り分ける
+        let pendingDisplayCount = passesThroughRepeatedW
+            ? Self.applyInputTable(raw: nextPending, table: table, passesThroughRepeatedW: true).count
+            : nextPending.count
+        guard converted.count >= pendingDisplayCount else {
             return ("", nextPending)
         }
-        return (String(converted.dropLast(nextPending.count)), nextPending)
+        return (String(converted.dropLast(pendingDisplayCount)), nextPending)
     }
 
-    private static func applyInputTable(raw: String, table: InputTable) -> String {
+    private static func applyInputTable(raw: String, table: InputTable, passesThroughRepeatedW: Bool) -> String {
         guard !raw.isEmpty else {
             return ""
         }
         var buffer: [Character] = []
         buffer.reserveCapacity(raw.count)
+        var repeatedWCount = 0
         for char in raw {
-            table.apply(to: &buffer, added: .character(char))
+            let piece = InputPiece.character(char)
+            if passesThroughRepeatedW,
+               RepeatedWPassthrough.apply(to: &buffer, runCount: &repeatedWCount, added: piece) != nil {
+                continue
+            }
+            table.apply(to: &buffer, added: piece)
         }
         return String(buffer).toKatakana()
     }
 
-    private static func pendingSuffix(raw: String, converted: String, table: InputTable) -> String {
+    /// 末尾のw連打（2打以上）を確定させずにpendingとして保持する。
+    /// 2打目の「ッw」は3打目で「www」に戻りうるため、`ComposingText`と同じ結果にするには生入力の連続数が必要になる。
+    /// 3打以上は以降の挙動が変わらないため、pendingは「www」で打ち切る。
+    private static func repeatedWPending(raw: [Character]) -> String? {
+        let count = raw.reversed().prefix(while: { $0 == "w" }).count
+        guard count >= 2 else {
+            return nil
+        }
+        return String(repeating: "w", count: min(count, 3))
+    }
+
+    private static func pendingSuffix(raw: String, converted: String, table: InputTable, passesThroughRepeatedW: Bool) -> String {
         guard !raw.isEmpty else {
             return ""
         }
         let rawChars = Array(raw)
+        if passesThroughRepeatedW,
+           let pending = Self.repeatedWPending(raw: rawChars),
+           converted.hasSuffix(Self.applyInputTable(raw: pending, table: table, passesThroughRepeatedW: true)) {
+            return pending
+        }
         for length in stride(from: rawChars.count, through: 1, by: -1) {
             let suffix = String(rawChars.suffix(length))
             guard Self.hasContinuation(pending: suffix, table: table) else {
                 continue
             }
-            let suffixDisplay = Self.applyInputTable(raw: suffix, table: table)
+            let suffixDisplay = Self.applyInputTable(raw: suffix, table: table, passesThroughRepeatedW: passesThroughRepeatedW)
             guard suffixDisplay == suffix, converted.hasSuffix(suffixDisplay) else {
                 continue
             }
@@ -1437,7 +1473,11 @@ enum ZenzaiTypoCandidateGenerator {
         return false
     }
 
-    private static func possibleNextDisplays(pending: String, table: InputTable) -> [String] {
+    private static func possibleNextDisplays(pending: String, table: InputTable, passesThroughRepeatedW: Bool) -> [String] {
+        if passesThroughRepeatedW, let repeatedW = Self.repeatedWPending(raw: Array(pending)), repeatedW == pending {
+            // 「ww」は続く入力により「ッ…」または「www」、「www」以降は「w…」になる
+            return pending.count == 2 ? ["w", "ッ"] : ["w"]
+        }
         var result = Set(table.possibleNexts[pending, default: []].map { $0.toKatakana() })
         let pendingChars = Array(pending)
         guard !pendingChars.isEmpty else {
@@ -1530,10 +1570,11 @@ enum ZenzaiTypoCandidateGenerator {
     private static func computePendingFirstTokenIDs<Context: ZenzCompatibleInputLanguageModelContext>(
         pending: String,
         table: InputTable,
+        passesThroughRepeatedW: Bool,
         scorer: inout LMScorer<Context>
     ) -> [Int] {
         var tokenIDs: Set<Int> = []
-        let possibleNexts = Self.possibleNextDisplays(pending: pending, table: table)
+        let possibleNexts = Self.possibleNextDisplays(pending: pending, table: table, passesThroughRepeatedW: passesThroughRepeatedW)
         guard !possibleNexts.isEmpty else {
             return []
         }

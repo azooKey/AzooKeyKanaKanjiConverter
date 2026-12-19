@@ -439,6 +439,8 @@ extension ComposingText {
         var inputStyle: InputStyle
         // Cache the resolved table for non-direct styles to avoid repeated lookups
         var cachedTable: InputTable?
+        /// この要素の末尾で連続して入力された「w」の数（生入力ベース、#344）
+        var trailingRepeatedWCount: Int = 0
     }
 
     @inline(__always)
@@ -458,12 +460,21 @@ extension ComposingText {
             }()
             let s = initializeConvertTarget(cachedTable: table, initialPiece: newElement.piece)
             currentElements.append(
-                ConvertTargetElement(string: s, inputStyle: newElement.inputStyle, cachedTable: table)
+                ConvertTargetElement(string: s, inputStyle: newElement.inputStyle, cachedTable: table, trailingRepeatedWCount: RepeatedWPassthrough.isW(newElement.piece) ? 1 : 0)
             )
             return 0
         }
         let lastIndex = currentElements.count - 1
         if currentElements[lastIndex].inputStyle == newElement.inputStyle {
+            if RepeatedWPassthrough.isEnabled(for: newElement.inputStyle) {
+                var runCount = currentElements[lastIndex].trailingRepeatedWCount
+                defer {
+                    currentElements[lastIndex].trailingRepeatedWCount = runCount
+                }
+                if let deletedCount = RepeatedWPassthrough.apply(to: &currentElements[lastIndex].string, runCount: &runCount, added: newElement.piece) {
+                    return deletedCount
+                }
+            }
             let table = currentElements[lastIndex].cachedTable
             return updateConvertTarget(&currentElements[lastIndex].string, cachedTable: table, piece: newElement.piece)
         } else {
@@ -476,7 +487,7 @@ extension ComposingText {
             }()
             let s = initializeConvertTarget(cachedTable: table, initialPiece: newElement.piece)
             currentElements.append(
-                ConvertTargetElement(string: s, inputStyle: newElement.inputStyle, cachedTable: table)
+                ConvertTargetElement(string: s, inputStyle: newElement.inputStyle, cachedTable: table, trailingRepeatedWCount: RepeatedWPassthrough.isW(newElement.piece) ? 1 : 0)
             )
             return 0
         }
