@@ -71,6 +71,86 @@ final class RepeatedWInputTests: XCTestCase {
         XCTAssertEqual(table.applied(currentText: Array("っw"), added: .character("w")), Array("っっw"))
     }
 
+    func testResumingRepeatedWAfterDeletion() throws {
+        for style in [InputStyle.roman2kana, .mapped(id: .defaultRomanToKana)] {
+            var edited = composing("www", inputStyle: style)
+            edited.deleteBackwardFromCursorPosition(count: 1)
+            XCTAssertEqual(edited.convertTarget, "ww")
+            edited.insertAtCursorPosition("w", inputStyle: style)
+            XCTAssertEqual(edited.convertTarget, "www")
+            edited.insertAtCursorPosition("w", inputStyle: style)
+            XCTAssertEqual(edited.convertTarget, composing("wwww", inputStyle: style).convertTarget)
+            edited.insertAtCursorPosition("a", inputStyle: style)
+            XCTAssertEqual(edited.convertTarget, composing("wwwwa", inputStyle: style).convertTarget)
+        }
+    }
+
+    func testRepeatedWRespectsInputBoundaries() throws {
+        for style in [InputStyle.frozen, .direct, .mapped(id: .defaultAZIK)] {
+            var c = composing("ww", inputStyle: style)
+            let prefix = c.convertTarget
+            c.insertAtCursorPosition("wwa", inputStyle: .roman2kana)
+            XCTAssertEqual(c.convertTarget, prefix + "っわ")
+        }
+        var single = composing("www")
+        single.deleteBackwardFromCursorPosition(count: 2)
+        single.insertAtCursorPosition("wwa", inputStyle: .roman2kana)
+        XCTAssertEqual(single.convertTarget, "wっわ")
+
+        var c = composing("www")
+        c.deleteBackwardFromCursorPosition(count: 1)
+        var separated = c
+        separated.insertAtCursorPosition([
+            .init(piece: .compositionSeparator, inputStyle: .frozen),
+            .init(character: "w", inputStyle: .roman2kana),
+            .init(character: "w", inputStyle: .roman2kana),
+            .init(character: "a", inputStyle: .roman2kana)
+        ])
+        XCTAssertEqual(separated.convertTarget, "wwっわ")
+        c.insertAtCursorPosition("wwa", inputStyle: .mapped(id: .defaultRomanToKana))
+        XCTAssertEqual(c.convertTarget, "wwっわ")
+    }
+
+    func testResumingRepeatedWAfterPrefix() throws {
+        for (prefix, expected) in [("xtu", "っ"), ("kan", "かん")] {
+            var c = composing(prefix + "www")
+            c.deleteBackwardFromCursorPosition(count: 1)
+            let frozen = c.input
+            c.insertAtCursorPosition("ww", inputStyle: .roman2kana)
+            XCTAssertEqual(c.convertTarget, expected + "wwww")
+            XCTAssertTrue(c.input.starts(with: frozen))
+            c.deleteBackwardFromCursorPosition(count: 1)
+            c.insertAtCursorPosition("wwa", inputStyle: .roman2kana)
+            XCTAssertEqual(c.convertTarget, expected + "wwwwわ")
+        }
+    }
+
+    func testRepeatedWAfterMiddleDeletion() {
+        for style in [InputStyle.roman2kana, .mapped(id: .defaultRomanToKana)] {
+            var sameRun = composing("wwww", inputStyle: style)
+            var separateRuns = composing("www", inputStyle: style)
+            separateRuns.deleteBackwardFromCursorPosition(count: 1)
+            separateRuns.insertAtCursorPosition("あ", inputStyle: .direct)
+            separateRuns.insertAtCursorPosition("www", inputStyle: style)
+            separateRuns.deleteBackwardFromCursorPosition(count: 2)
+
+            // 同じ連打の途中を消す場合と、別の連打の間の「あ」を消す場合を区別する。
+            func edit(_ text: inout ComposingText) {
+                _ = text.moveCursorFromCursorPosition(count: -1)
+                text.deleteBackwardFromCursorPosition(count: 1)
+                XCTAssertEqual(text.convertTarget, "www")
+                XCTAssertEqual(text.convertTargetCursorPosition, 2)
+                XCTAssertTrue(text.input.contains { $0.piece == .compositionSeparator })
+                _ = text.moveCursorFromCursorPosition(count: 1)
+                text.insertAtCursorPosition("wwa", inputStyle: style)
+            }
+            edit(&sameRun)
+            edit(&separateRuns)
+            XCTAssertEqual(sameRun.convertTarget, "wwwwわ")
+            XCTAssertEqual(separateRuns.convertTarget, "wwwっわ")
+        }
+    }
+
     func testDeleteBackward() throws {
         do {
             var c = composing("www")

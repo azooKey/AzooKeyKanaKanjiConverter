@@ -29,12 +29,27 @@ public struct ComposingText: Sendable {
     /// 変換対象文字列。
     public private(set) var convertTarget: String = ""
 
+    fileprivate enum FrozenWStyle: Sendable {
+        case roman, mapped
+
+        init?(_ style: InputStyle) {
+            guard RepeatedWPassthrough.isEnabled(for: style) else { return nil }
+            self = style == .roman2kana ? .roman : .mapped
+        }
+    }
+
     /// ユーザ入力の単位
     public struct InputElement: Sendable {
         /// 入力された要素
-        public var piece: InputPiece
+        public var piece: InputPiece {
+            didSet { if piece != oldValue { frozenWStyle = nil } }
+        }
+        /// 連打から固定された w と、その連打内の削除で生じた区切りだけに記録する。
+        fileprivate var frozenWStyle: FrozenWStyle?
         /// そのときの入力方式(ローマ字入力 / ダイレクト入力)
-        public var inputStyle: InputStyle
+        public var inputStyle: InputStyle {
+            didSet { if inputStyle != oldValue { frozenWStyle = nil } }
+        }
 
         public init(piece: InputPiece, inputStyle: InputStyle) {
             self.piece = piece
@@ -190,8 +205,18 @@ public struct ComposingText: Sendable {
         // targetSurfaceIndexが含まれる独立セグメント全体をひらがなで置換する
         // この結果として生じるひらがなの文字は、`frozen`で処理する
         let cursorSegmentConvertedChars = Array(convertTarget)[cursorSegmentStart.surfaceIndex..<cursorSegmentEnd.surfaceIndex]
-        let frozenElements = cursorSegmentConvertedChars.map {
+        var frozenElements = cursorSegmentConvertedChars.map {
             InputElement(piece: .character($0), inputStyle: .frozen)
+        }
+        // 「nwww」のように同じセグメントに別の文字があっても、末尾の w だけを記録する。
+        let segment = self.input[cursorSegmentStart.inputIndex..<cursorSegmentEnd.inputIndex]
+        if let style = segment.last?.inputStyle, let origin = FrozenWStyle(style),
+           cursorSegmentConvertedChars.suffix(2).elementsEqual("ww") {
+            for (index, source) in zip(frozenElements.indices.reversed(), segment.reversed()) {
+                guard source.inputStyle == style, RepeatedWPassthrough.isW(source.piece),
+                      frozenElements[index].piece == .character("w") else { break }
+                frozenElements[index].frozenWStyle = origin
+            }
         }
         self.input.replaceSubrange(cursorSegmentStart.inputIndex..<cursorSegmentEnd.inputIndex, with: frozenElements)
 
@@ -298,8 +323,16 @@ public struct ComposingText: Sendable {
         // 現在の位置
         var inputCursorPosition = self.forceGetInputCursorPosition(targetSurfaceIndex: self.convertTargetCursorPosition)
 
-        // compositionSeparatorが左にあるときは削除してtargetCursorPositionとinputCursorPositionを更新
+        // 既存の区切りを取り除く前に、削除範囲とその両隣が同じ連打に属するか確認する。
         let targetCursorPositionLeft = targetCursorPosition - 1
+        var separator = InputElement(piece: .compositionSeparator, inputStyle: .frozen)
+        if targetCursorPositionLeft >= 0, inputCursorPosition < input.count,
+           let style = input[targetCursorPositionLeft].frozenWStyle,
+           input[targetCursorPositionLeft...inputCursorPosition].allSatisfy({ $0.frozenWStyle == style && $0.piece == .character("w") }) {
+            separator.frozenWStyle = style
+        }
+
+        // compositionSeparatorが左にあるときは削除してtargetCursorPositionとinputCursorPositionを更新
         if targetCursorPositionLeft >= 0 && targetCursorPositionLeft < input.count {
             let leftElement = input[targetCursorPositionLeft]
             if leftElement.piece == .compositionSeparator && leftElement.inputStyle == .frozen {
@@ -316,7 +349,7 @@ public struct ComposingText: Sendable {
             // 削除の結果新しい変換が起きないように.frozenのcompositionSeparatorと置換する
             self.input.replaceSubrange(
                 targetCursorPosition ..< inputCursorPosition,
-                with: [InputElement(piece: .compositionSeparator, inputStyle: .frozen)]
+                with: [separator]
             )
         }
         // カーソルを更新する
@@ -441,6 +474,7 @@ extension ComposingText {
         var cachedTable: InputTable?
         /// この要素の末尾で連続して入力された「w」の数（生入力ベース、#344）
         var trailingRepeatedWCount: Int = 0
+        fileprivate var frozenWStyle: FrozenWStyle?
     }
 
     @inline(__always)
@@ -460,13 +494,25 @@ extension ComposingText {
             }()
             let s = initializeConvertTarget(cachedTable: table, initialPiece: newElement.piece)
             currentElements.append(
-                ConvertTargetElement(string: s, inputStyle: newElement.inputStyle, cachedTable: table, trailingRepeatedWCount: RepeatedWPassthrough.isW(newElement.piece) ? 1 : 0)
+                ConvertTargetElement(string: s, inputStyle: newElement.inputStyle, cachedTable: table,
+                                     trailingRepeatedWCount: RepeatedWPassthrough.isW(newElement.piece) ? 1 : 0,
+                                     frozenWStyle: newElement.frozenWStyle)
             )
             return 0
         }
         let lastIndex = currentElements.count - 1
         if currentElements[lastIndex].inputStyle == newElement.inputStyle {
-            if RepeatedWPassthrough.isEnabled(for: newElement.inputStyle) {
+            if newElement.inputStyle == .frozen {
+                // 固定文字は再変換しない。連打内の削除でできた区切りは数に含めず、連打だけを維持する。
+                let style = newElement.frozenWStyle
+                if style == nil || currentElements[lastIndex].frozenWStyle != style {
+                    currentElements[lastIndex].trailingRepeatedWCount = 0
+                }
+                currentElements[lastIndex].frozenWStyle = style
+                if style != nil && newElement.piece == .character("w") {
+                    currentElements[lastIndex].trailingRepeatedWCount += 1
+                }
+            } else if RepeatedWPassthrough.isEnabled(for: newElement.inputStyle) {
                 var runCount = currentElements[lastIndex].trailingRepeatedWCount
                 defer {
                     currentElements[lastIndex].trailingRepeatedWCount = runCount
@@ -486,8 +532,15 @@ extension ComposingText {
                 }
             }()
             let s = initializeConvertTarget(cachedTable: table, initialPiece: newElement.piece)
+            var count = RepeatedWPassthrough.isW(newElement.piece) ? 1 : 0
+            // 固定された w が1文字だけなら通常の ww → っw を妨げない。
+            if count == 1, let style = currentElements[lastIndex].frozenWStyle,
+               style == FrozenWStyle(newElement.inputStyle), currentElements[lastIndex].trailingRepeatedWCount >= 2 {
+                count += currentElements[lastIndex].trailingRepeatedWCount
+            }
             currentElements.append(
-                ConvertTargetElement(string: s, inputStyle: newElement.inputStyle, cachedTable: table, trailingRepeatedWCount: RepeatedWPassthrough.isW(newElement.piece) ? 1 : 0)
+                ConvertTargetElement(string: s, inputStyle: newElement.inputStyle, cachedTable: table,
+                                     trailingRepeatedWCount: count, frozenWStyle: newElement.frozenWStyle)
             )
             return 0
         }
